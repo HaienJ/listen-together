@@ -48,6 +48,7 @@ const S = {
   queueIndex: -1,
   fetchQueue: [],
   fetchTotal: 0,
+  fetchDone: 0,
 
   callMode: 'idle',     // idle | calling | ringing | active
   muted: false,
@@ -72,7 +73,7 @@ const S = {
 };
 
 /* ------------------------------------------------------------------ 启动 */
-const VERSION = 'v0.3.5';
+const VERSION = 'v0.3.6';
 boot();
 
 async function boot() {
@@ -83,6 +84,11 @@ async function boot() {
 
   const ua = navigator.userAgent || '';
   S.mobile = /iPad|iPhone|iPod|Android/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  // 放在 APK 里时这几行能在 logcat 里看到，方便排查权限/安全上下文问题
+  console.log(
+    `启动：secure=${window.isSecureContext} media=${!!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)} ` +
+      `origin=${location.origin} ver=${VERSION}`
+  );
 
   restorePrefs();
   try {
@@ -585,14 +591,20 @@ function onBinary(bytes) {
   inc.chunks.push(frame.data);
   inc.received += frame.data.byteLength;
   const p = inc.size ? Math.min(1, inc.received / inc.size) : 0;
-  setTransfer(p, `接收中 ${inc.name} ${Math.round(p * 100)}%`);
+  const batch = S.fetchTotal ? `批量 ${S.fetchDone + 1}/${S.fetchTotal} · ` : '';
+  setTransfer(p, `${batch}${inc.name} ${Math.round(p * 100)}%`);
 }
 
 async function onFileEnd() {
   const inc = S.incoming;
   if (!inc) return;
   S.incoming = null;
-  hideTransfer();
+  if (S.fetchTotal > 0) {
+    S.fetchDone += 1;
+    setTransfer(1, `批量下载 ${S.fetchDone}/${S.fetchTotal}`);
+  } else {
+    hideTransfer();
+  }
 
   const blob = new Blob(inc.chunks, { type: inc.mime });
   const id = await fileId(blob);
@@ -1245,22 +1257,41 @@ function beep() {
   if (!ctx) return;
   if (ctx.state === 'suspended') ctx.resume().catch(() => {});
   const t0 = ctx.currentTime + 0.01;
-  [880, 1180].forEach((freq, i) => {
+  // 两段音：880Hz 提示，1320Hz 收尾；每段再叠一个高八度泛音，听着更清脆
+  const tones = [
+    { f: 880, at: 0, dur: 0.15 },
+    { f: 1320, at: 0.17, dur: 0.2 },
+  ];
+  for (const tone of tones) {
     try {
-      const osc = ctx.createOscillator();
-      const g = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.value = freq;
-      const at = t0 + i * 0.09;
-      g.gain.setValueAtTime(0.0001, at);
-      g.gain.exponentialRampToValueAtTime(0.09, at + 0.012);
-      g.gain.exponentialRampToValueAtTime(0.0001, at + 0.08);
-      osc.connect(g);
-      g.connect(ctx.destination);
-      osc.start(at);
-      osc.stop(at + 0.1);
+      const at = t0 + tone.at;
+      const main = ctx.createOscillator();
+      const gain = ctx.createGain();
+      main.type = 'triangle';
+      main.frequency.value = tone.f;
+      gain.gain.setValueAtTime(0.0001, at);
+      gain.gain.exponentialRampToValueAtTime(0.5, at + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, at + tone.dur);
+
+      const shine = ctx.createOscillator();
+      const shineGain = ctx.createGain();
+      shine.type = 'sine';
+      shine.frequency.value = tone.f * 2;
+      shineGain.gain.setValueAtTime(0.0001, at);
+      shineGain.gain.exponentialRampToValueAtTime(0.14, at + 0.015);
+      shineGain.gain.exponentialRampToValueAtTime(0.0001, at + tone.dur);
+
+      main.connect(gain);
+      gain.connect(ctx.destination);
+      shine.connect(shineGain);
+      shineGain.connect(ctx.destination);
+
+      main.start(at);
+      main.stop(at + tone.dur + 0.02);
+      shine.start(at);
+      shine.stop(at + tone.dur + 0.02);
     } catch {}
-  });
+  }
 }
 
 function updateUnreadUI() {
@@ -1425,6 +1456,7 @@ function fetchAll() {
   if (!missing.length) return toast('对方的歌你都已经有了');
   S.fetchQueue = missing;
   S.fetchTotal = missing.length;
+  S.fetchDone = 0;
   toast(`开始接收 ${missing.length} 首`);
   pumpFetch();
 }
@@ -1432,8 +1464,10 @@ function fetchAll() {
 function pumpFetch() {
   if (!S.fetchQueue.length) {
     if (S.fetchTotal) {
-      toast('全部下载完成');
+      toast(`全部下载完成：${S.fetchTotal} 首`, 4000);
       S.fetchTotal = 0;
+      S.fetchDone = 0;
+      hideTransfer();
     }
     return;
   }
@@ -1442,8 +1476,7 @@ function pumpFetch() {
   if (S.tracks.has(hash)) return pumpFetch();
   if (!S.peer || !S.peer.isOpen) return;
   S.peer.sendJson({ t: 'want', hash });
-  const done = S.fetchTotal - S.fetchQueue.length;
-  if (S.fetchTotal) toast(`批量接收 ${done}/${S.fetchTotal}`, 1600);
+  showTransfer(`批量下载 ${S.fetchDone}/${S.fetchTotal}`, 0);
 }
 
 /* ------------------------------------------------------------------ 语音通话 */
