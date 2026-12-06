@@ -42,7 +42,7 @@ const S = {
 };
 
 /* ------------------------------------------------------------------ 启动 */
-const VERSION = 'v0.1.3';
+const VERSION = 'v0.1.4';
 boot();
 
 async function boot() {
@@ -207,6 +207,9 @@ function teardownPeer() {
 
 async function onSignal(msg) {
   if (msg.t === 'hello') {
+    // 已经和某个人连上了，后面再来别人的 hello 一律不理，
+    // 否则一个没关掉的旧标签页就能把 peerId 抢走，导致重连乱套
+    if (S.peer && S.peerId && msg.id !== S.peerId) return;
     S.peerId = msg.id;
     if (Date.now() - S.lastHelloAt > 1500) sayHello();
     if (S.peer) return;
@@ -275,7 +278,7 @@ function bindPeer(peer) {
     sendLib();
     sendHistory();
     updateHints();
-    if (!S.isHost) startPing();
+    startPing(); // 两边都测，这样发起方也能看到 RTT
   });
   peer.addEventListener('close', () => {
     if (peer !== S.peer || S.stopped) return;

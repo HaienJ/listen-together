@@ -188,24 +188,42 @@ export class Peer extends EventTarget {
    * 返回 { pair: 'direct'|'relay'|'unknown', local: 'host'|'srflx'|'prflx'|'relay'|'—', remote: ... }
    */
   async getPathInfo() {
-    const out = { pair: 'unknown', local: '—', remote: '—' };
+    const out = { pair: 'unknown', local: '—', remote: '—', rtt: null };
     if (!this.pc) return out;
     try {
       const stats = await this.pc.getStats();
       const byId = new Map();
-      let chosen = null;
+      let selectedId = null;
+
       stats.forEach((r) => {
         byId.set(r.id, r);
-        if (r.type === 'candidate-pair' && r.state === 'succeeded' && (r.nominated || r.selected)) {
-          chosen = r;
+        // Chrome 会把“真正在用的那条链路”挂在 transport 上，这个最准
+        if (r.type === 'transport' && r.selectedCandidatePairId) {
+          selectedId = r.selectedCandidatePairId;
         }
       });
+
+      let chosen = selectedId ? byId.get(selectedId) : null;
+      if (!chosen) {
+        stats.forEach((r) => {
+          if (!chosen && r.type === 'candidate-pair' && r.state === 'succeeded' && r.nominated) chosen = r;
+        });
+      }
+      if (!chosen) {
+        stats.forEach((r) => {
+          if (!chosen && r.type === 'candidate-pair' && r.state === 'succeeded') chosen = r;
+        });
+      }
       if (!chosen) return out;
+
       const l = byId.get(chosen.localCandidateId);
       const rm = byId.get(chosen.remoteCandidateId);
       out.local = l ? l.candidateType : '—';
       out.remote = rm ? rm.candidateType : '—';
       out.pair = out.local === 'relay' || out.remote === 'relay' ? 'relay' : 'direct';
+      if (Number.isFinite(chosen.currentRoundTripTime)) {
+        out.rtt = Math.round(chosen.currentRoundTripTime * 1000);
+      }
       return out;
     } catch {
       return out;
