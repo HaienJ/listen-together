@@ -298,6 +298,8 @@ dialog.sheet::backdrop { background: #0008; backdrop-filter: blur(3px); }
   transform: scaleX(-1);
   box-shadow: 0 10px 30px #000a;
 }
+/* 后置摄像头不镜像，否则文字会左右反 */
+#localVideo.back { transform: none; }
 .video-controls {
   position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%);
   display: flex; gap: 10px;
