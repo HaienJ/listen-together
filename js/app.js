@@ -53,6 +53,7 @@ const S = {
   callMode: 'idle',     // idle | calling | ringing | active
   muted: false,
   camOn: false,
+  facing: 'user',   // user=前置 environment=后置
   pendingVideo: false,  // 对方邀请的是不是视频通话
   callStream: null,
   callSender: null,
@@ -76,7 +77,7 @@ const S = {
 };
 
 /* ------------------------------------------------------------------ 启动 */
-const VERSION = 'v0.5.2';
+const VERSION = 'v0.5.3';
 boot();
 
 async function boot() {
@@ -1618,6 +1619,7 @@ async function startCallAsCaller(video) {
     S.callStream = stream;
     S.muted = false;
     S.camOn = !!(video && stream.getVideoTracks().length);
+    S.facing = 'user';
     S.callSender = addTrackToPeer(stream.getAudioTracks()[0], stream, false);
     if (S.camOn) S.videoSender = addTrackToPeer(stream.getVideoTracks()[0], stream, true);
     S.callMode = 'calling';
@@ -1670,6 +1672,7 @@ async function acceptCall() {
     S.callStream = stream;
     S.muted = false;
     S.camOn = !!(wantVideo && stream.getVideoTracks().length);
+    S.facing = 'user';
     S.callSender = addTrackToPeer(stream.getAudioTracks()[0], stream, false);
     if (S.camOn) S.videoSender = addTrackToPeer(stream.getVideoTracks()[0], stream, true);
     S.callMode = 'active';
@@ -1759,6 +1762,7 @@ function showLocalPreview() {
   const track = S.callStream && S.callStream.getVideoTracks()[0];
   el.srcObject = track ? new MediaStream([track]) : null;
   if (track) el.play().catch(() => {});
+  updateLocalMirror();
 }
 
 function showVideoOverlay(on) {
@@ -1795,6 +1799,43 @@ function attachRemoteMedia() {
     audioEl.play().catch(() => {});
     showVideoOverlay(false);
   }
+}
+
+/** 前 / 后摄像头切换。已有轨道用 applyConstraints，不行就换一条轨再 replaceTrack */
+async function flipCamera() {
+  const track = S.callStream && S.callStream.getVideoTracks()[0];
+  if (!track) return toast('这次通话没有开摄像头');
+  const next = S.facing === 'environment' ? 'user' : 'environment';
+  try {
+    await track.applyConstraints({ facingMode: next });
+    S.facing = next;
+  } catch (err) {
+    try {
+      const fresh = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: next, width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false,
+      });
+      const freshTrack = fresh.getVideoTracks()[0];
+      if (freshTrack && S.videoSender) await S.videoSender.replaceTrack(freshTrack);
+      track.stop();
+      if (S.callStream) S.callStream.removeTrack(track);
+      if (freshTrack && S.callStream) S.callStream.addTrack(freshTrack);
+      S.facing = next;
+      freshTrack.enabled = S.camOn;
+    } catch (err2) {
+      toast('这台设备可能只有一颗摄像头', 3000);
+      return;
+    }
+  }
+  updateLocalMirror();
+  showLocalPreview();
+  toast(S.facing === 'user' ? '前置摄像头' : '后置摄像头', 1500);
+}
+
+/** 前置镜像，后置不镜像 */
+function updateLocalMirror() {
+  const lv = $('#localVideo');
+  if (lv) lv.classList.toggle('back', S.facing === 'environment');
 }
 
 function toggleCamera() {
@@ -2064,6 +2105,7 @@ function bindUI() {
   $('#btnVideo').addEventListener('click', toggleVideoCall);
   $('#btnMute').addEventListener('click', toggleMute);
   $('#btnCamToggle').addEventListener('click', toggleCamera);
+  $('#btnFlipCam').addEventListener('click', flipCamera);
   $('#btnVideoMute').addEventListener('click', toggleMute);
   $('#btnVideoHangup').addEventListener('click', () => endCall(true));
   $('#btnMiniVideo').addEventListener('click', () => setMiniVideo(true));
