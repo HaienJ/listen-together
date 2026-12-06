@@ -65,3 +65,8 @@ export async function clearAll() {
   await run('messages', 'readwrite', (s) => wrap(s.clear()));
   await run('tracks', 'readwrite', (s) => wrap(s.clear()));
 }
+
+/** 只清曲库，聊天记录保留 */
+export async function clearTracks() {
+  await run('tracks', 'readwrite', (s) => wrap(s.clear()));
+}

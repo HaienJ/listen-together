@@ -53,6 +53,12 @@ const S = {
   muted: false,
   callStream: null,
   callSender: null,
+  name: '',
+  peerName: '',
+  stats: { songs: 0, seconds: 0, days: {} },
+  lastStatAt: 0,
+  lastStatSave: 0,
+  playedHash: '',
   anchorTimer: null,
   lastAnchorAt: 0,
   correct: false,   // 自动校正默认关闭：优先保证声音顺。需要时在诊断面板里点开
@@ -64,7 +70,7 @@ const S = {
 };
 
 /* ------------------------------------------------------------------ 启动 */
-const VERSION = 'v0.3.2';
+const VERSION = 'v0.3.3';
 boot();
 
 async function boot() {
@@ -77,6 +83,10 @@ async function boot() {
   S.mobile = /iPad|iPhone|iPod|Android/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
   restorePrefs();
+  try {
+    S.name = localStorage.getItem('lt-name') || '';
+  } catch {}
+  loadStats();
   bindUI();
 
   try {
@@ -122,8 +132,9 @@ function setStatus(kind, text) {
 
 function updateHints() {
   const connected = S.peer && S.peer.isOpen;
-  $('#peerHint').textContent = connected ? `对方 ${S.peerTracks.size} 首` : '';
-  $('#chatHint').textContent = connected ? '已连接' : '对方不在线时，消息会先存在本地';
+  const who = S.peerName || '对方';
+  $('#peerHint').textContent = connected ? `${who} · ${S.peerTracks.size} 首` : '';
+  $('#chatHint').textContent = connected ? `${who} 已连接` : '对方不在线时，消息会先存在本地';
 }
 
 function nowAuth() {
@@ -199,7 +210,7 @@ async function sayHello() {
   if (!S.mqtt) return;
   S.lastHelloAt = Date.now();
   try {
-    await S.mqtt.publish({ t: 'hello', at: Date.now(), mobile: S.mobile });
+    await S.mqtt.publish({ t: 'hello', at: Date.now(), mobile: S.mobile, name: S.name || '' });
   } catch {}
 }
 
@@ -242,6 +253,8 @@ async function onSignal(msg) {
     // 否则一个没关掉的旧标签页就能把 peerId 抢走，导致重连乱套
     if (S.peer && S.peerId && msg.id !== S.peerId) return;
     S.peerId = msg.id;
+    S.peerName = String(msg.name || '').slice(0, 12);
+    updateHints();
     if (Date.now() - S.lastHelloAt > 1500) sayHello();
     if (S.peer) return;
     if (decideHost(S.mobile, msg.mobile, S.id, msg.id)) {
@@ -879,6 +892,18 @@ function resync() {
 }
 
 function tick() {
+  // 累计听歌时长（只在真的在放的时候）
+  const nowMs = Date.now();
+  if (S.lastStatAt && !S.audio.paused && S.currentHash) {
+    const dt = Math.min(2, (nowMs - S.lastStatAt) / 1000);
+    if (dt > 0) {
+      S.stats.seconds += dt;
+      dayStats().seconds += dt;
+    }
+  }
+  S.lastStatAt = nowMs;
+  if (nowMs - S.lastStatSave > 15000) saveStats();
+
   updateTimes();
   syncStep();
   updateDiag();
@@ -1000,6 +1025,125 @@ async function hardSeek(pos) {  try {
     S.lastDiff = 0;
     uiPlaying(true);
   } catch {}
+}
+
+/* ------------------------------------------------------------------ 设置 / 记录 */
+const pad2 = (n) => String(n).padStart(2, '0');
+function dateKey(d = new Date()) {
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+function fmtDur(sec) {
+  sec = Math.max(0, Math.round(sec || 0));
+  if (sec < 60) return '不到 1 分';
+  const h = Math.floor(sec / 3600);
+  const m = Math.round((sec % 3600) / 60);
+  return h ? `${h} 小时 ${m} 分` : `${m} 分`;
+}
+function dayStats(k = dateKey()) {
+  if (!S.stats.days[k]) S.stats.days[k] = { songs: 0, seconds: 0 };
+  return S.stats.days[k];
+}
+function loadStats() {
+  try {
+    const raw = JSON.parse(localStorage.getItem('lt-stats') || 'null');
+    if (raw && typeof raw === 'object') {
+      S.stats = { songs: raw.songs || 0, seconds: raw.seconds || 0, days: raw.days || {} };
+    }
+  } catch {}
+}
+function saveStats() {
+  try {
+    localStorage.setItem('lt-stats', JSON.stringify(S.stats));
+    S.lastStatSave = Date.now();
+  } catch {}
+}
+
+function updateSettingsView() {
+  const box = $('#dlgSettings');
+  if (!box) return;
+  const total = [...S.tracks.values()].reduce((a, t) => a + (t.size || 0), 0);
+  const lib = $('#statLib');
+  if (lib) lib.textContent = `${S.tracks.size} 首 · ${humanSize(total)}`;
+  const today = dayStats();
+  if ($('#statToday')) $('#statToday').textContent = `${today.songs} 首 · ${fmtDur(today.seconds)}`;
+  if ($('#statTotal')) $('#statTotal').textContent = `${S.stats.songs} 首 · ${fmtDur(S.stats.seconds)}`;
+  if ($('#peerNameText')) $('#peerNameText').textContent = S.peerName || '（还没连上）';
+}
+
+function openSettings() {
+  const input = $('#nameInput');
+  if (input) input.value = S.name || '';
+  updateSettingsView();
+  const dlg = $('#dlgSettings');
+  if (dlg && dlg.showModal) {
+    try {
+      dlg.showModal();
+    } catch {}
+  } else if (dlg) {
+    dlg.setAttribute('open', '');
+  }
+}
+
+function saveName() {
+  const v = ($('#nameInput').value || '').trim().slice(0, 12);
+  S.name = v;
+  try {
+    localStorage.setItem('lt-name', v);
+  } catch {}
+  if (S.mqtt) sayHello(); // 把新名字告诉对方
+  toast(v ? `名字已设为「${v}」` : '名字已清空');
+  updateSettingsView();
+}
+
+async function clearLibrary() {
+  if (!S.tracks.size) return toast('本地曲库已经是空的');
+  if (!confirm(`删除本地 ${S.tracks.size} 首歌？删了就没了。`)) return;
+  await store.clearTracks();
+  S.tracks.clear();
+  S.queue = [];
+  S.queueIndex = -1;
+  S.currentHash = '';
+  try {
+    S.audio.pause();
+    S.audio.removeAttribute('src');
+  } catch {}
+  renderTracks();
+  renderQueue();
+  renderNow(null);
+  sendLib();
+  broadcastQueue();
+  updateSettingsView();
+  toast('本地曲库已清空');
+}
+
+function downloadText(filename, text) {
+  const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+function exportChat() {
+  if (!S.chat.length) return toast('还没有聊天记录');
+  const head =
+    `一起听 · 聊天记录\n` +
+    `导出时间：${new Date().toLocaleString('zh-CN')}\n` +
+    `共 ${S.chat.length} 条\n\n`;
+  const body = S.chat
+    .map((m) => {
+      const d = new Date(m.ts || Date.now());
+      const t = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+      return `[${t}] ${m.mine ? S.name || '我' : S.peerName || '对方'}：${m.text}`;
+    })
+    .join('\n');
+  downloadText(`一起听聊天_${dateKey()}.txt`, head + body);
+  toast('已导出到下载文件夹');
 }
 
 /* ------------------------------------------------------------------ 播放列表 */
@@ -1239,6 +1383,8 @@ function onCallInvite() {
   }
   if (S.callMode === 'ringing') return;
   S.callMode = 'ringing';
+  const text = $('#callBannerText');
+  if (text) text.textContent = `${S.peerName || '对方'} 邀请你语音通话`;
   showCallBanner(true);
   updateCallUI();
   toast('对方邀请你语音通话', 4000);
@@ -1412,6 +1558,18 @@ function bindUI() {
   $('#btnFetchAll').addEventListener('click', () => fetchAll());
   $('#btnCallAccept').addEventListener('click', acceptCall);
   $('#btnCallReject').addEventListener('click', rejectCall);
+  $('#btnSettings').addEventListener('click', openSettings);
+  $('#btnSaveName').addEventListener('click', saveName);
+  $('#btnExportChat').addEventListener('click', exportChat);
+  $('#btnClearLib').addEventListener('click', clearLibrary);
+  $('#btnCloseSettings').addEventListener('click', () => {
+    const dlg = $('#dlgSettings');
+    if (dlg && dlg.close) {
+      try {
+        dlg.close();
+      } catch {}
+    } else if (dlg) dlg.removeAttribute('open');
+  });
   $('#queueList').addEventListener('click', (e) => {
     const row = e.target.closest('.row');
     if (!row) return;
@@ -1467,10 +1625,20 @@ function bindUI() {
   $('#btnResync').addEventListener('click', resync);
 
   S.audio.addEventListener('loadedmetadata', updateTimes);
-  S.audio.addEventListener('play', () => uiPlaying(true));
+  S.audio.addEventListener('play', () => {
+    uiPlaying(true);
+    // 一首新歌开始放，记一次
+    if (S.currentHash && S.currentHash !== S.playedHash) {
+      S.playedHash = S.currentHash;
+      S.stats.songs += 1;
+      dayStats().songs += 1;
+      saveStats();
+    }
+  });
   S.audio.addEventListener('pause', () => uiPlaying(false));
   // 一首放完：只有发起方决定下一首，然后广播出去，两边自然一致
   S.audio.addEventListener('ended', () => {
+    S.playedHash = ''; // 让单曲循环也能被计一次
     if (!S.isHost) return;
     nextTrack(true);
   });
