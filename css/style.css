@@ -456,6 +456,33 @@ dialog.sheet::backdrop { background: #0008; backdrop-filter: blur(3px); }
   font-size: 13px; white-space: nowrap;
 }
 
+/* ---------- 曲库分组 ---------- */
+.folder-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  margin: 8px 0 4px;
+  border-radius: 10px;
+  background: #17233a99;
+  border: 1px solid var(--line);
+  cursor: pointer;
+  user-select: none;
+}
+.folder-head:first-child { margin-top: 0; }
+.folder-head:hover { background: #1d2c48; }
+.folder-name {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 13px; font-weight: 600; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.folder-caret { color: var(--muted); font-size: 10px; width: 10px; flex: 0 0 auto; }
+.folder-count {
+  flex: 0 0 auto;
+  font-size: 11px; font-weight: 400; color: var(--muted);
+  background: #0f1828; border: 1px solid var(--line);
+  border-radius: 999px; padding: 0 6px;
+}
+
 /* ---------- 浮层 ---------- */
 .toast {
   position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%);
