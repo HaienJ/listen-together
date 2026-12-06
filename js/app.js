@@ -45,10 +45,15 @@ const S = {
   lastSeekAt: 0,
   anchorTimer: null,
   lastAnchorAt: 0,
+  correct: false,   // 自动校正开关：先默认关掉，用来判断卡顿到底是不是校正造成的
+  stalls: 0,        // 音频被系统打断的次数
+  mediaRate: 1,     // 音频时钟相对真实时间的速度，1.00 正常
+  lastCt: 0,
+  lastTickAt: 0,
 };
 
 /* ------------------------------------------------------------------ 启动 */
-const VERSION = 'v0.2.1';
+const VERSION = 'v0.2.2';
 boot();
 
 async function boot() {
@@ -848,9 +853,27 @@ function syncStep() {
   S.errHistory.push(Math.round(diffMs));
   if (S.errHistory.length > 8) S.errHistory.shift();
 
-  // ① 差得多：直接对齐（暂停→改位置→继续，iOS 上只有这个可靠）
+  // 测“音频时钟走得多快”：1.00 正常，明显小于 1 说明声音在打嗝
+  const wall = Date.now();
+  if (S.lastTickAt && wall - S.lastTickAt > 200) {
+    const dWall = (wall - S.lastTickAt) / 1000;
+    const dMed = S.audio.currentTime - S.lastCt;
+    if (dMed >= 0 && dMed < dWall * 3) {
+      S.mediaRate = S.mediaRate * 0.7 + (dMed / dWall) * 0.3;
+    }
+  }
+  S.lastTickAt = wall;
+  S.lastCt = S.audio.currentTime;
+
+  // 自动校正默认关闭：先保证声音顺，再谈对齐。
+  // 打开后：小偏差轻微变速，大偏差硬对齐（且限频，避免疯狂跳）。
+  if (!S.correct) {
+    if (S.audio.playbackRate !== 1) S.audio.playbackRate = 1;
+    return;
+  }
+
   if (Math.abs(diffMs) > 400) {
-    if (Date.now() - S.lastSeekAt > 1500) {
+    if (Date.now() - S.lastSeekAt > 6000) {
       S.lastSeekAt = Date.now();
       S.realigns += 1;
       hardSeek(target);
@@ -858,9 +881,8 @@ function syncStep() {
     return;
   }
 
-  // ② 差得不多：轻微变速把它慢慢拉回来（±4%，听感接近无感）
-  if (Math.abs(diffMs) > 100) {
-    const rate = Math.max(0.96, Math.min(1.04, 1 - diffMs * 0.0008));
+  if (Math.abs(diffMs) > 150) {
+    const rate = Math.max(0.97, Math.min(1.03, 1 - diffMs * 0.0004));
     if (Math.abs(S.audio.playbackRate - rate) > 0.002) S.audio.playbackRate = rate;
   } else if (S.audio.playbackRate !== 1) {
     S.audio.playbackRate = 1;
@@ -970,6 +992,14 @@ function bindUI() {
   S.audio.addEventListener('loadedmetadata', updateTimes);
   S.audio.addEventListener('play', () => uiPlaying(true));
   S.audio.addEventListener('pause', () => uiPlaying(false));
+  // 记录“音频被系统打断”的次数：如果它一直涨，说明卡顿来自设备/解码，不是同步逻辑
+  S.audio.addEventListener('waiting', () => (S.stalls += 1));
+  S.audio.addEventListener('stalled', () => (S.stalls += 1));
+  $('#btnCorrect').addEventListener('click', () => {
+    S.correct = !S.correct;
+    $('#btnCorrect').textContent = S.correct ? '校正:开' : '校正:关';
+    toast(S.correct ? '已开启自动校正（可能更卡）' : '已关闭自动校正（声音更顺）');
+  });
   window.addEventListener('beforeunload', () => {
     try {
       S.mqtt && S.mqtt.publish({ t: 'bye' });
@@ -1163,6 +1193,9 @@ function updateDiag() {
     }`,
     `误差历史    ${S.errHistory.slice(-6).join(' / ') || '—'}`,
     `硬对齐次数  ${S.realigns}`,
+    `自动校正    ${S.correct ? '开' : '关（先保证声音顺）'}`,
+    `卡顿        ${S.stalls} 次（音频被系统打断的次数）`,
+    `媒体速率    ${S.mediaRate.toFixed(2)}（1.00 表示声音在正常走）`,
     `播放速度    ${S.audio.playbackRate.toFixed(3)}`,
     `本地曲库    ${S.tracks.size} 首`,
     `对方曲库    ${S.peerTracks.size} 首`,
