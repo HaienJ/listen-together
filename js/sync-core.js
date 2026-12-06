@@ -40,6 +40,16 @@ export const SYNC = {
 };
 
 /**
+ * 决定谁是“发起方（时间基准）”，全自动，不需要用户做任何选择：
+ *   - 一台是电脑、一台是手机 → 电脑当发起方（电脑不会中途休眠，音频管线也更稳）
+ *   - 两台同类设备 → 按 id 字典序，小者当发起方（结果确定，不会两边都抢）
+ */
+export function decideHost(myMobile, theirMobile, myId, theirId) {
+  if (Boolean(myMobile) !== Boolean(theirMobile)) return !myMobile;
+  return String(myId) < String(theirId);
+}
+
+/**
  * 根据误差决定怎么修。
  * diffMs > 0 表示我播快了（本地位置大于目标），需要减速。
  */

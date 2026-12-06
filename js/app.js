@@ -2,7 +2,7 @@ import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } 
 import { Peer } from './peer.js';
 import { MqttLink } from './signaling.js';
 import * as store from './store.js';
-import { sampleOffset, pickOffset, targetPos } from './sync-core.js';
+import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js';
 import { sendFile, parseFrame } from './transfer.js';
 
 /* ------------------------------------------------------------------ 状态 */
@@ -46,6 +46,7 @@ const S = {
   anchorTimer: null,
   lastAnchorAt: 0,
   correct: false,   // 自动校正开关：先默认关掉，用来判断卡顿到底是不是校正造成的
+  mobile: false,    // 手机/平板上永远不自动跳转，只做轻微变速（iOS 跳转会让声音卡）
   stalls: 0,        // 音频被系统打断的次数
   mediaRate: 1,     // 音频时钟相对真实时间的速度，1.00 正常
   lastCt: 0,
@@ -53,7 +54,7 @@ const S = {
 };
 
 /* ------------------------------------------------------------------ 启动 */
-const VERSION = 'v0.2.2';
+const VERSION = 'v0.2.4';
 boot();
 
 async function boot() {
@@ -61,6 +62,9 @@ async function boot() {
   S.audio.preload = 'auto';
   $('#tapGate').hidden = true; // 双保险：默认不显示
   document.title = `一起听 ${VERSION}`;
+
+  const ua = navigator.userAgent || '';
+  S.mobile = /iPad|iPhone|iPod|Android/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
   restorePrefs();
   bindUI();
@@ -184,7 +188,7 @@ async function sayHello() {
   if (!S.mqtt) return;
   S.lastHelloAt = Date.now();
   try {
-    await S.mqtt.publish({ t: 'hello', at: Date.now() });
+    await S.mqtt.publish({ t: 'hello', at: Date.now(), mobile: S.mobile });
   } catch {}
 }
 
@@ -228,7 +232,7 @@ async function onSignal(msg) {
     S.peerId = msg.id;
     if (Date.now() - S.lastHelloAt > 1500) sayHello();
     if (S.peer) return;
-    if (S.id < msg.id) {
+    if (decideHost(S.mobile, msg.mobile, S.id, msg.id)) {
       await startAsHost();
     } else {
       S.isHost = false;
@@ -866,13 +870,24 @@ function syncStep() {
   S.lastCt = S.audio.currentTime;
 
   // 自动校正默认关闭：先保证声音顺，再谈对齐。
-  // 打开后：小偏差轻微变速，大偏差硬对齐（且限频，避免疯狂跳）。
   if (!S.correct) {
     if (S.audio.playbackRate !== 1) S.audio.playbackRate = 1;
     return;
   }
 
-  if (Math.abs(diffMs) > 400) {
+  // 手机（尤其 iOS）上一跳就卡，所以手机上永远只做轻微变速，绝不自动跳转
+  if (S.mobile) {
+    if (Math.abs(diffMs) > 150) {
+      const rate = Math.max(0.96, Math.min(1.04, 1 - diffMs * 0.0006));
+      if (Math.abs(S.audio.playbackRate - rate) > 0.002) S.audio.playbackRate = rate;
+    } else if (S.audio.playbackRate !== 1) {
+      S.audio.playbackRate = 1;
+    }
+    return;
+  }
+
+  // 桌面：偏差特别大才跳一次，而且限频
+  if (Math.abs(diffMs) > 1500) {
     if (Date.now() - S.lastSeekAt > 6000) {
       S.lastSeekAt = Date.now();
       S.realigns += 1;
@@ -1172,6 +1187,7 @@ function updateDiag() {
   el.textContent = [
     `版本        ${VERSION}`,
     `角色        ${S.isHost ? '发起方（时间基准）' : '加入方'}`,
+    `平台        ${S.mobile ? '手机 / 平板（只变速，不跳转）' : '桌面（允许跳转校正）'}`,
     `状态        ${$('#statusText').textContent}`,
     `数据通道    ${dc ? dc.readyState : '—'}`,
     `ICE         ${pc ? pc.iceConnectionState : '—'}`,
