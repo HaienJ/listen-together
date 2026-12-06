@@ -20,6 +20,8 @@
     <input id="pin" class="field field-sm" placeholder="口令" autocomplete="off" spellcheck="false" />
     <button id="btnConnect" class="btn primary">连接</button>
     <button id="btnDisconnect" class="btn ghost" hidden>断开</button>
+    <button id="btnCall" class="btn ghost" hidden>🎤 语音</button>
+    <button id="btnMute" class="btn ghost" hidden>静音</button>
   </div>
   <div class="status" id="status"><i class="dot"></i><span id="statusText">未连接</span></div>
 </header>
@@ -85,6 +87,7 @@
 <div id="tapGate" class="tap-gate" hidden><button id="btnTapPlay" class="btn primary big">点我继续播放</button></div>
 
 <audio id="audio" preload="auto"></audio>
+<audio id="remoteAudio" autoplay playsinline hidden></audio>
 
 <script src="./vendor/mqtt.min.js"></script>
 <script type="module" src="./js/app.js"></script>
