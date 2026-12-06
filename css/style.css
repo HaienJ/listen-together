@@ -63,7 +63,7 @@ html, body {
   min-width: 0;
   flex-wrap: wrap;   /* 按钮多了要能换行，否则会被挤到屏幕外点不到 */
 }
-.join .btn { flex: 0 0 auto; }
+.topbar .btn { flex: 0 0 auto; }
 .status {
   display: flex; align-items: center; gap: 8px;
   color: var(--muted); font-size: 12.5px; white-space: nowrap;
@@ -485,6 +485,7 @@ dialog.sheet::backdrop { background: #0008; backdrop-filter: blur(3px); }
   .list.queue { max-height: 26vh; }
   .chat { max-height: 46vh; }
   .topbar { flex-wrap: wrap; }
+  .status { flex: 1 1 auto; }   /* 把设置按钮顶到第一行最右 */
   .join { order: 3; flex-basis: 100%; }
   .brand-name { display: none; }
   .cover { width: 72px; height: 72px; font-size: 26px; border-radius: 14px; }
