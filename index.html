@@ -5,12 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>一起听</title>
 <meta name="theme-color" content="#0b1220" />
-<meta name="app-version" content="v0.5.1" />
+<meta name="app-version" content="v0.5.2" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <meta name="apple-mobile-web-app-title" content="一起听" />
 <link rel="manifest" href="./manifest.webmanifest" />
-<link rel="stylesheet" href="./css/style.css?v=v0.5.1" />
+<link rel="stylesheet" href="./css/style.css?v=v0.5.2" />
 </head>
 <body>
 
@@ -142,9 +142,12 @@
 <div id="videoOverlay" class="video-overlay" hidden>
   <video id="remoteVideo" autoplay playsinline></video>
   <video id="localVideo" autoplay playsinline muted></video>
+  <div id="videoOffHint" class="video-off-hint" hidden>对方已关闭摄像头</div>
+  <button id="btnRestoreVideo" class="mini-restore" hidden title="放大">⤢</button>
   <div class="video-controls">
     <button id="btnCamToggle" class="btn ghost small">关摄像头</button>
     <button id="btnVideoMute" class="btn ghost small">静音</button>
+    <button id="btnMiniVideo" class="btn ghost small">缩小</button>
     <button id="btnVideoHangup" class="btn primary small">挂断</button>
   </div>
 </div>
@@ -189,6 +192,6 @@
 <audio id="remoteAudio" autoplay playsinline hidden></audio>
 
 <script src="./vendor/mqtt.min.js"></script>
-<script type="module" src="./js/app.js?v=v0.5.1"></script>
+<script type="module" src="./js/app.js?v=v0.5.2"></script>
 </body>
 </html>
