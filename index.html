@@ -22,6 +22,7 @@
     <button id="btnDisconnect" class="btn ghost" hidden>断开</button>
     <button id="btnCall" class="btn ghost" hidden>🎤 语音</button>
     <button id="btnMute" class="btn ghost" hidden>静音</button>
+    <button id="btnSettings" class="btn ghost" title="设置">⚙</button>
   </div>
   <div class="status" id="status"><i class="dot"></i><span id="statusText">未连接</span></div>
 </header>
@@ -93,6 +94,25 @@
   </section>
 
 </main>
+
+<dialog id="dlgSettings" class="sheet">
+  <div class="sheet-head"><b>设置</b><button id="btnCloseSettings" class="btn small ghost">关闭</button></div>
+
+  <label class="sheet-row">我的名字
+    <input id="nameInput" class="field" maxlength="12" placeholder="比如 小明" />
+  </label>
+
+  <div class="sheet-row"><span>对方的称呼</span><span id="peerNameText" class="mono">—</span></div>
+  <div class="sheet-row"><span>本地曲库</span><span id="statLib" class="mono">—</span></div>
+  <div class="sheet-row"><span>今天一起听</span><span id="statToday" class="mono">—</span></div>
+  <div class="sheet-row"><span>累计一起听</span><span id="statTotal" class="mono">—</span></div>
+
+  <div class="sheet-actions">
+    <button id="btnSaveName" class="btn primary small">保存名字</button>
+    <button id="btnExportChat" class="btn small">导出聊天记录</button>
+    <button id="btnClearLib" class="btn small ghost">清空本地曲库</button>
+  </div>
+</dialog>
 
 <div id="callBanner" class="call-banner" hidden>
   <span id="callBannerText">对方邀请你语音通话</span>
