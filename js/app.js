@@ -1,9 +1,9 @@
-import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js?v=v0.5.6';
-import { Peer } from './peer.js?v=v0.5.6';
-import { MqttLink } from './signaling.js?v=v0.5.6';
-import * as store from './store.js?v=v0.5.6';
-import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js?v=v0.5.6';
-import { sendFile, parseFrame } from './transfer.js?v=v0.5.6';
+import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js?v=v0.5.8';
+import { Peer } from './peer.js?v=v0.5.8';
+import { MqttLink } from './signaling.js?v=v0.5.8';
+import * as store from './store.js?v=v0.5.8';
+import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js?v=v0.5.8';
+import { sendFile, parseFrame } from './transfer.js?v=v0.5.8';
 
 /* ------------------------------------------------------------------ 状态 */
 const S = {
@@ -78,7 +78,7 @@ const S = {
 };
 
 /* ------------------------------------------------------------------ 启动 */
-const VERSION = 'v0.5.6';
+const VERSION = 'v0.5.8';
 boot();
 
 async function boot() {
@@ -2379,6 +2379,7 @@ function updateDiag() {
   const rtts = S.samples.map((s) => Math.round(s.rtt));
   el.textContent = [
     `版本        ${VERSION}`,
+    `视口        ${window.innerWidth}×${window.innerHeight} · 文档宽 ${document.documentElement.scrollWidth}`,
     `角色        ${S.isHost ? '发起方（时间基准）' : '加入方'}`,
     `平台        ${S.mobile ? '手机 / 平板（只变速，不跳转）' : '桌面（允许跳转校正）'}`,
     `状态        ${$('#statusText').textContent}`,
