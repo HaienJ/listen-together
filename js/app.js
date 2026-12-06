@@ -43,7 +43,16 @@ const S = {
   errHistory: [],
   realigns: 0,
   lastSeekAt: 0,
-  call: { on: false, muted: false, stream: null, sender: null },
+  queue: [],
+  queueMode: 'order',   // order | one | shuffle
+  queueIndex: -1,
+  fetchQueue: [],
+  fetchTotal: 0,
+
+  callMode: 'idle',     // idle | calling | ringing | active
+  muted: false,
+  callStream: null,
+  callSender: null,
   anchorTimer: null,
   lastAnchorAt: 0,
   correct: false,   // 自动校正默认关闭：优先保证声音顺。需要时在诊断面板里点开
@@ -55,7 +64,7 @@ const S = {
 };
 
 /* ------------------------------------------------------------------ 启动 */
-const VERSION = 'v0.3.0';
+const VERSION = 'v0.3.1';
 boot();
 
 async function boot() {
@@ -77,6 +86,7 @@ async function boot() {
     console.warn('读取本地曲库失败', err);
   }
   renderTracks();
+  renderQueue();
 
   try {
     const msgs = await store.recentMessages(300);
@@ -207,7 +217,7 @@ function disconnect() {
   S.samples = [];
   S.offset = 0;
   S.authState = null;
-  stopCallLocally();
+  endCall(false);
   setStatus('idle', '未连接');
   renderPeer();
   $('#btnConnect').hidden = false;
@@ -303,6 +313,7 @@ function bindPeer(peer) {
     startAnchorLoop();
     updateCallUI();
     reattachCall(peer);
+    if (S.isHost) broadcastQueue();
   });
   peer.addEventListener('close', () => {
     if (peer !== S.peer || S.stopped) return;
@@ -315,17 +326,18 @@ function bindPeer(peer) {
   peer.addEventListener('control', (e) => onControl(e.detail));
   peer.addEventListener('binary', (e) => onBinary(e.detail));
   peer.addEventListener('track', (e) => {
-    const el = $('#remoteAudio');
-    if (!el) return;
-    el.srcObject = e.detail;
-    el.play().catch(() => {});
-    toast('对方已接入语音', 2500);
+    // 只有通话中（发起方在呼叫也算）才把对方的声音放出来；
+    // 响铃中先不播，等用户点「接听」
+    if (S.callMode === 'active' || S.callMode === 'calling') {
+      attachRemoteAudio();
+      if (S.callMode === 'active') toast('对方已接入语音', 2200);
+    }
   });
 }
 
 function onPeerDown() {
   S.reconnect += 1;
-  stopCallLocally();
+  endCall(false);
   setStatus('reconnecting', `连接断开，正在重连（第 ${S.reconnect} 次）`);
   teardownPeer();
   if (S.reconnect > 6) {
@@ -423,6 +435,40 @@ function onControl(msg) {
       break;
     case 'no-track':
       toast('对方那边没有这首歌');
+      break;
+    case 'queue':
+      applyQueue(msg.list, msg.mode, msg.index);
+      break;
+    case 'q-add':
+      if (S.isHost) addToQueue(msg.hash);
+      break;
+    case 'q-del':
+      if (S.isHost) removeFromQueue(msg.hash);
+      break;
+    case 'q-mode':
+      if (S.isHost) {
+        S.queueMode = msg.mode;
+        broadcastQueue();
+      }
+      break;
+    case 'next':
+      if (S.isHost) nextTrack(false);
+      break;
+    case 'prev':
+      if (S.isHost) prevTrack();
+      break;
+    case 'call-invite':
+      onCallInvite();
+      break;
+    case 'call-accept':
+      onCallAccept();
+      break;
+    case 'call-reject':
+      onCallReject();
+      break;
+    case 'call-end':
+      toast('对方挂断了', 2200);
+      endCall(false);
       break;
     case 'bye':
       toast('对方离开了');
@@ -564,6 +610,7 @@ async function onFileEnd() {
     toast('保存失败（可能是空间不够）');
     console.warn(err);
   }
+  setTimeout(pumpFetch, 300);
 }
 
 /* ------------------------------------------------------------------ 播放与同步 */
@@ -721,6 +768,7 @@ function hostPlay(hash, pos) {
     return;
   }
   if (S.currentHash !== hash) pos = 0; // 换歌从 0 开始
+  ensureQueueFor(hash);
   const now = performance.now();
   hostIssue({
     hash,
@@ -954,67 +1002,324 @@ async function hardSeek(pos) {  try {
   } catch {}
 }
 
-/* ------------------------------------------------------------------ 语音通话 */
-async function toggleCall() {
-  if (S.call.on) return endCall();
-  await startCall();
+/* ------------------------------------------------------------------ 播放列表 */
+const MODE_LABEL = { order: '顺序', one: '单曲循环', shuffle: '随机' };
+const MODE_NEXT = { order: 'one', one: 'shuffle', shuffle: 'order' };
+
+function trackName(hash) {
+  const t = S.tracks.get(hash) || S.peerTracks.get(hash);
+  return t ? t.name : hash.slice(0, 6);
 }
 
-async function startCall() {
+function renderQueue() {
+  const box = $('#queueList');
+  if (!box) return;
+  box.innerHTML = S.queue
+    .map(
+      (h, i) => `
+      <div class="row ${i === S.queueIndex ? 'on' : ''}" data-hash="${h}" data-idx="${i}">
+        <span class="idx">${i + 1}</span>
+        <div class="row-main"><div class="row-title">${escapeHtml(trackName(h))}</div></div>
+        <button class="btn small ghost" data-act="q-del">✕</button>
+      </div>`
+    )
+    .join('');
+  const hint = $('#queueHint');
+  if (hint) hint.textContent = S.queue.length ? `${S.queue.length} 首 · ${MODE_LABEL[S.queueMode]}` : '空';
+  const modeBtn = $('#btnMode');
+  if (modeBtn) modeBtn.textContent = MODE_LABEL[S.queueMode];
+}
+
+function broadcastQueue() {
+  renderQueue();
+  if (S.isHost && S.peer && S.peer.isOpen) {
+    S.peer.sendJson({ t: 'queue', list: S.queue, mode: S.queueMode, index: S.queueIndex });
+  }
+}
+
+function applyQueue(list, mode, index) {
+  if (Array.isArray(list)) S.queue = list.slice();
+  if (mode && MODE_LABEL[mode]) S.queueMode = mode;
+  if (Number.isInteger(index)) S.queueIndex = index;
+  renderQueue();
+}
+
+/** 点某首歌时，如果列表还是空的，就把整个本地曲库按顺序填进去，播完能自动接 */
+function ensureQueueFor(hash) {
+  if (!S.isHost) return;
+  if (!S.queue.length) {
+    const list = [...S.tracks.keys()];
+    if (!list.includes(hash)) return;
+    S.queue = list;
+    S.queueIndex = list.indexOf(hash);
+    broadcastQueue();
+    return;
+  }
+  const i = S.queue.indexOf(hash);
+  if (i >= 0) {
+    S.queueIndex = i;
+    return;
+  }
+  S.queue.push(hash);
+  S.queueIndex = S.queue.length - 1;
+  broadcastQueue();
+}
+
+function addToQueue(hash) {
+  if (!S.isHost && S.peer && S.peer.isOpen) {
+    S.peer.sendJson({ t: 'q-add', hash });
+    return;
+  }
+  if (!S.tracks.has(hash)) return toast('这首歌不在你本地');
+  if (S.queue.includes(hash)) return toast('列表里已经有了');
+  S.queue.push(hash);
+  if (S.queueIndex < 0) S.queueIndex = S.queue.length - 1;
+  broadcastQueue();
+  toast('已加入播放列表');
+}
+
+function removeFromQueue(hash) {
+  if (!S.isHost && S.peer && S.peer.isOpen) {
+    S.peer.sendJson({ t: 'q-del', hash });
+    return;
+  }
+  const i = S.queue.indexOf(hash);
+  if (i < 0) return;
+  S.queue.splice(i, 1);
+  if (S.queueIndex >= S.queue.length) S.queueIndex = S.queue.length - 1;
+  broadcastQueue();
+}
+
+function cycleMode() {
+  if (!S.isHost && S.peer && S.peer.isOpen) {
+    S.peer.sendJson({ t: 'q-mode', mode: MODE_NEXT[S.queueMode] });
+    return;
+  }
+  S.queueMode = MODE_NEXT[S.queueMode] || 'order';
+  broadcastQueue();
+  toast('播放模式：' + MODE_LABEL[S.queueMode]);
+}
+
+function nextTrack(auto = false) {
+  if (!S.queue.length) {
+    if (!auto) toast('播放列表是空的');
+    return;
+  }
+  let idx = S.queueIndex;
+  if (S.queueMode === 'one' && auto) {
+    idx = S.queueIndex < 0 ? 0 : S.queueIndex;
+  } else if (S.queueMode === 'shuffle' && S.queue.length > 1) {
+    let guard = 0;
+    do {
+      idx = Math.floor(Math.random() * S.queue.length);
+    } while (idx === S.queueIndex && guard++ < 20);
+  } else {
+    idx = (S.queueIndex + 1) % S.queue.length;
+  }
+  S.queueIndex = idx;
+  broadcastQueue();
+  hostPlay(S.queue[idx], 0);
+}
+
+function prevTrack() {
+  if (!S.queue.length) return;
+  const idx = S.queueIndex <= 0 ? S.queue.length - 1 : S.queueIndex - 1;
+  S.queueIndex = idx;
+  broadcastQueue();
+  hostPlay(S.queue[idx], 0);
+}
+
+function requestNext(auto = false) {
+  if (S.isHost) return nextTrack(auto);
+  if (S.peer && S.peer.isOpen) S.peer.sendJson({ t: 'next' });
+}
+
+function requestPrev() {
+  if (S.isHost) return prevTrack();
+  if (S.peer && S.peer.isOpen) S.peer.sendJson({ t: 'prev' });
+}
+
+/* ------------------------------------------------------------------ 一键全部下载 */
+function fetchAll() {
   if (!S.peer || !S.peer.isOpen) return toast('还没连上对方');
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    return toast('这台设备不支持麦克风（需要 HTTPS）');
-  }
-  try {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-      video: false,
-    });
-    const track = stream.getAudioTracks()[0];
-    if (!track) throw new Error('拿不到麦克风轨道');
+  const missing = [...S.peerTracks.keys()].filter((h) => !S.tracks.has(h));
+  if (!missing.length) return toast('对方的歌你都已经有了');
+  S.fetchQueue = missing;
+  S.fetchTotal = missing.length;
+  toast(`开始接收 ${missing.length} 首`);
+  pumpFetch();
+}
 
-    S.call.stream = stream;
-    S.call.on = true;
-    S.call.muted = false;
-    S.call.sender = S.peer.addAudio(track, stream);
-    updateCallUI();
+function pumpFetch() {
+  if (!S.fetchQueue.length) {
+    if (S.fetchTotal) {
+      toast('全部下载完成');
+      S.fetchTotal = 0;
+    }
+    return;
+  }
+  if (S.incoming || S.sending) return;
+  const hash = S.fetchQueue.shift();
+  if (S.tracks.has(hash)) return pumpFetch();
+  if (!S.peer || !S.peer.isOpen) return;
+  S.peer.sendJson({ t: 'want', hash });
+  const done = S.fetchTotal - S.fetchQueue.length;
+  if (S.fetchTotal) toast(`批量接收 ${done}/${S.fetchTotal}`, 1600);
+}
+
+/* ------------------------------------------------------------------ 语音通话 */
+function micError(err) {
+  const name = (err && err.name) || '';
+  if (name === 'NotAllowedError') return '麦克风权限被拒绝，去浏览器设置里允许';
+  if (name === 'NotFoundError') return '没找到麦克风设备';
+  return (err && err.message) || '开不了麦克风';
+}
+
+async function getMic() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    throw new Error('这台设备不支持麦克风（需要 HTTPS）');
+  }
+  return navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    video: false,
+  });
+}
+
+function showCallBanner(on) {
+  const el = $('#callBanner');
+  if (el) el.hidden = !on;
+}
+
+function attachRemoteAudio() {
+  const el = $('#remoteAudio');
+  if (!el || !S.peer) return;
+  try {
+    el.srcObject = S.peer.remoteStream;
+    el.play().catch(() => {});
+  } catch {}
+}
+
+async function toggleCall() {
+  if (S.callMode === 'active' || S.callMode === 'calling') return endCall(true);
+  if (S.callMode === 'ringing') return; // 响铃中请用横幅上的接听/拒绝
+  await startCallAsCaller();
+}
+
+async function startCallAsCaller() {
+  if (!S.peer || !S.peer.isOpen) return toast('还没连上对方');
+  try {
+    const stream = await getMic();
+    S.callStream = stream;
+    S.muted = false;
+    S.callSender = S.peer.addAudio(stream.getAudioTracks()[0], stream);
+    S.callMode = 'calling';
+    S.peer.sendJson({ t: 'call-invite' });
     await S.peer.renegotiate();
-    toast('语音已开，戴耳机会更清楚', 3200);
+    updateCallUI();
+    toast('正在呼叫对方…', 3000);
+    clearTimeout(startCallAsCaller._t);
+    startCallAsCaller._t = setTimeout(() => {
+      if (S.callMode === 'calling') {
+        toast('对方没有接听', 3000);
+        endCall(true);
+      }
+    }, 30000);
   } catch (err) {
-    const name = (err && err.name) || '';
-    const msg =
-      name === 'NotAllowedError' ? '麦克风权限被拒绝，去浏览器设置里允许'
-      : name === 'NotFoundError' ? '没找到麦克风设备'
-      : (err && err.message) || '开不了麦克风';
-    toast(msg, 4000);
-    S.call.on = false;
+    toast(micError(err), 4000);
+    S.callMode = 'idle';
     updateCallUI();
   }
 }
 
-function endCall() {
+function onCallInvite() {
+  if (!S.peer) return;
+  if (S.callMode === 'active') {
+    S.peer.sendJson({ t: 'call-accept' });
+    return;
+  }
+  if (S.callMode === 'ringing') return;
+  S.callMode = 'ringing';
+  showCallBanner(true);
+  updateCallUI();
+  toast('对方邀请你语音通话', 4000);
   try {
-    S.call.stream && S.call.stream.getTracks().forEach((t) => t.stop());
+    navigator.vibrate && navigator.vibrate([120, 80, 120]);
   } catch {}
-  if (S.call.sender && S.peer) {
+}
+
+async function acceptCall() {
+  showCallBanner(false);
+  if (!S.peer) return;
+  try {
+    const stream = await getMic();
+    S.callStream = stream;
+    S.muted = false;
+    S.callSender = S.peer.addAudio(stream.getAudioTracks()[0], stream);
+    S.callMode = 'active';
+    S.peer.sendJson({ t: 'call-accept' });
+    await S.peer.renegotiate();
+    attachRemoteAudio();
+    updateCallUI();
+    toast('通话已接通');
+  } catch (err) {
+    toast(micError(err), 4000);
+    rejectCall();
+  }
+}
+
+function rejectCall() {
+  showCallBanner(false);
+  if (S.peer) S.peer.sendJson({ t: 'call-reject' });
+  S.callMode = 'idle';
+  updateCallUI();
+}
+
+function onCallAccept() {
+  clearTimeout(startCallAsCaller._t);
+  S.callMode = 'active';
+  attachRemoteAudio();
+  updateCallUI();
+  toast('对方已接听');
+}
+
+function onCallReject() {
+  clearTimeout(startCallAsCaller._t);
+  toast('对方拒绝了通话', 3000);
+  endCall(false);
+}
+
+function stopMic() {
+  try {
+    if (S.callStream) S.callStream.getTracks().forEach((t) => t.stop());
+  } catch {}
+  if (S.callSender && S.peer) {
     try {
-      S.call.sender.replaceTrack(null);
+      S.callSender.replaceTrack(null);
     } catch {}
-    S.peer.removeAudio(S.call.sender);
+    S.peer.removeAudio(S.callSender);
     S.peer.renegotiate().catch(() => {});
   }
-  S.call = { on: false, muted: false, stream: null, sender: null };
+  S.callStream = null;
+  S.callSender = null;
+  S.muted = false;
+}
+
+function endCall(notify) {
+  clearTimeout(startCallAsCaller._t);
+  if (notify && S.peer && S.peer.isOpen) S.peer.sendJson({ t: 'call-end' });
+  stopMic();
+  S.callMode = 'idle';
   const el = $('#remoteAudio');
   if (el) el.srcObject = null;
+  showCallBanner(false);
   updateCallUI();
-  toast('通话已结束');
 }
 
 function toggleMute() {
-  const track = S.call.stream && S.call.stream.getAudioTracks()[0];
+  const track = S.callStream && S.callStream.getAudioTracks()[0];
   if (!track) return;
-  S.call.muted = !S.call.muted;
-  track.enabled = !S.call.muted;
+  S.muted = !S.muted;
+  track.enabled = !S.muted;
   updateCallUI();
 }
 
@@ -1024,34 +1329,27 @@ function updateCallUI() {
   if (!btn) return;
   const connected = !!(S.peer && S.peer.isOpen);
   btn.hidden = !connected;
-  mute.hidden = !connected || !S.call.on;
-  btn.textContent = S.call.on ? '挂断' : '🎤 语音';
-  btn.classList.toggle('primary', S.call.on);
-  mute.textContent = S.call.muted ? '取消静音' : '静音';
-}
-
-/** 连接断了：关掉麦克风、清掉对端的声音（连接对象都没了，不需要再协商） */
-function stopCallLocally() {
-  try {
-    S.call.stream && S.call.stream.getTracks().forEach((t) => t.stop());
-  } catch {}
-  S.call = { on: false, muted: false, stream: null, sender: null };
-  const el = $('#remoteAudio');
-  if (el) el.srcObject = null;
-  updateCallUI();
+  mute.hidden = !connected || S.callMode !== 'active';
+  btn.textContent =
+    S.callMode === 'idle' ? '🎤 语音'
+    : S.callMode === 'calling' ? '呼叫中…'
+    : S.callMode === 'ringing' ? '邀请中'
+    : '挂断';
+  btn.classList.toggle('primary', S.callMode === 'active');
+  if (mute) mute.textContent = S.muted ? '取消静音' : '静音';
 }
 
 /** 重连后把麦克风接回去（新的连接对象不认旧音轨） */
 function reattachCall(peer) {
-  if (!S.call.on || !S.call.stream) return;
-  const track = S.call.stream.getAudioTracks()[0];
+  if (S.callMode !== 'active' && S.callMode !== 'calling') return;
+  const track = S.callStream && S.callStream.getAudioTracks()[0];
   if (!track || track.readyState !== 'live') {
-    S.call = { on: false, muted: false, stream: null, sender: null };
+    S.callMode = 'idle';
     updateCallUI();
     return;
   }
-  track.enabled = !S.call.muted;
-  S.call.sender = peer.addAudio(track, S.call.stream);
+  track.enabled = !S.muted;
+  S.callSender = peer.addAudio(track, S.callStream);
   peer.renegotiate().catch(() => {});
 }
 
@@ -1082,6 +1380,10 @@ function bindUI() {
       deleteTrack(hash);
       return;
     }
+    if (btn && btn.dataset.act === 'add') {
+      addToQueue(hash);
+      return;
+    }
     playTrack(hash);
   });
 
@@ -1089,6 +1391,11 @@ function bindUI() {
     const row = e.target.closest('.row');
     if (!row) return;
     const hash = row.dataset.hash;
+    const btn = e.target.closest('button');
+    if (btn && btn.dataset.act === 'add') {
+      addToQueue(hash);
+      return;
+    }
     if (S.tracks.has(hash)) {
       playTrack(hash);
     } else {
@@ -1099,6 +1406,20 @@ function bindUI() {
   });
 
   $('#btnToggle').addEventListener('click', togglePlayback);
+  $('#btnNext').addEventListener('click', () => requestNext(false));
+  $('#btnPrev').addEventListener('click', () => requestPrev());
+  $('#btnMode').addEventListener('click', () => cycleMode());
+  $('#btnFetchAll').addEventListener('click', () => fetchAll());
+  $('#btnCallAccept').addEventListener('click', acceptCall);
+  $('#btnCallReject').addEventListener('click', rejectCall);
+  $('#queueList').addEventListener('click', (e) => {
+    const row = e.target.closest('.row');
+    if (!row) return;
+    const hash = row.dataset.hash;
+    if (e.target.closest('button')) return removeFromQueue(hash);
+    if (S.tracks.has(hash)) playTrack(hash);
+    else toast('这首不在本地，先传过来');
+  });
 
   const seek = $('#seek');
   seek.addEventListener('input', () => {
@@ -1148,6 +1469,11 @@ function bindUI() {
   S.audio.addEventListener('loadedmetadata', updateTimes);
   S.audio.addEventListener('play', () => uiPlaying(true));
   S.audio.addEventListener('pause', () => uiPlaying(false));
+  // 一首放完：只有发起方决定下一首，然后广播出去，两边自然一致
+  S.audio.addEventListener('ended', () => {
+    if (!S.isHost) return;
+    nextTrack(true);
+  });
   // 发起方切到别的 App / 锁屏时，主动发一个暂停，别让对方一个人往下播
   document.addEventListener('visibilitychange', () => {
     if (document.hidden && S.isHost && !S.audio.paused) {
@@ -1196,6 +1522,7 @@ function renderTracks() {
           <div class="row-sub">${humanSize(t.size)} · ${fmtTime(t.duration || 0)}</div>
         </div>
         <button class="btn small" data-act="play">播放</button>
+        <button class="btn small ghost" data-act="add" title="加入播放列表">＋</button>
         <button class="btn small ghost" data-act="del" title="从本地删除">✕</button>
       </div>`
     )
@@ -1216,6 +1543,7 @@ function renderPeer() {
           <div class="row-sub">${humanSize(t.size)} ${have ? '· 本地已有' : '· 需要传输'}</div>
         </div>
         <button class="btn small">${have ? '播放' : '传给我'}</button>
+        ${have ? '<button class="btn small ghost" data-act="add" title="加入播放列表">＋</button>' : ''}
       </div>`;
     })
     .join('');
@@ -1348,7 +1676,8 @@ function updateDiag() {
     `目标位置    ${Number.isFinite(S.lastTarget) ? S.lastTarget.toFixed(2) + 's' : '—'}`,
     `时钟偏移    ${S.isHost ? '0（基准）' : S.offset.toFixed(1) + ' ms'}`,
     `对时样本    ${S.samples.length} 个，最小 RTT ${rtts.length ? Math.min(...rtts) + ' ms' : '—'}`,
-    `通话        ${S.call.on ? (S.call.muted ? '进行中（已静音）' : '进行中') : '未开启'}`,
+    `通话        ${({ idle: '未开启', calling: '呼叫中', ringing: '响铃中', active: S.muted ? '进行中（静音）' : '进行中' })[S.callMode]}`,
+    `播放列表    ${S.queue.length} 首 · ${MODE_LABEL[S.queueMode]} · 第 ${S.queueIndex + 1 || 0} 首`,
     `当前误差    ${S.isHost ? '—（发起方不校正自己）' : Math.round(S.lastDiff) + ' ms'}`,
     `锚点        ${
       S.isHost
