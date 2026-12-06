@@ -2,7 +2,7 @@ import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } 
 import { Peer } from './peer.js';
 import { MqttLink } from './signaling.js';
 import * as store from './store.js';
-import { sampleOffset, pickOffset, targetPos, driftAction } from './sync-core.js';
+import { sampleOffset, pickOffset, targetPos } from './sync-core.js';
 import { sendFile, parseFrame } from './transfer.js';
 
 /* ------------------------------------------------------------------ 状态 */
@@ -40,10 +40,14 @@ const S = {
   pingTimer: null,
   pathInfo: { pair: 'unknown', local: '—', remote: '—' },
   applying: false,
+  bias: 0,          // 校准偏置（毫秒）：发现目标一直偏，就悄悄挪时间基准，不动播放器
+  errHistory: [],
+  realigns: 0,
+  lastSeekAt: 0,
 };
 
 /* ------------------------------------------------------------------ 启动 */
-const VERSION = 'v0.1.6';
+const VERSION = 'v0.2.0';
 boot();
 
 async function boot() {
@@ -102,7 +106,7 @@ function updateHints() {
 }
 
 function nowAuth() {
-  return S.isHost ? performance.now() : performance.now() + S.offset;
+  return S.isHost ? performance.now() : performance.now() + S.offset + S.bias;
 }
 
 function savePrefs() {
@@ -144,6 +148,7 @@ async function connect() {
   teardownPeer();
   S.samples = [];
   S.offset = 0;
+  S.bias = 0;
   S.authState = null;
   S.pendingState = null;
   setStatus('connecting', '正在连接信令…');
@@ -574,8 +579,13 @@ async function applyState(st) {
     S.pendingState = st;
     return;
   }
+  if (st.hash !== S.currentHash) S.bias = 0; // 换歌，之前的校准作废
+
+  // 从这里开始到真正起播，校正逻辑一律让路，避免它把刚设好的位置又拽回去
+  S.applying = true;
   const ok = await ensureTrack(st.hash);
   if (!ok) {
+    S.applying = false;
     if (S.peer && S.peer.isOpen && !S.incoming && !S.sending) {
       S.peer.sendJson({ t: 'want', hash: st.hash });
       toast('这首歌不在本地，正在自动接收，传完会自动跟上播放');
@@ -588,6 +598,7 @@ async function applyState(st) {
   S.authState = st;
 
   if (!st.playing) {
+    S.applying = false;
     S.audio.pause();
     const pos = Math.max(0, (st.pos || 0) + S.userOffset / 1000);
     try {
@@ -611,6 +622,9 @@ async function applyState(st) {
   S.applying = true; // 起播前不要让漂移校正抢先动手
   applyState._timer = setTimeout(async () => {
     try {
+      // iOS 上“边播边改位置”经常不生效，先停再改再播最可靠
+      const wasPlaying = !S.audio.paused;
+      if (wasPlaying) S.audio.pause();
       S.audio.currentTime = target;
       S.audio.playbackRate = 1;
       await S.audio.play();
@@ -751,6 +765,7 @@ function resync() {
 
 function tick() {
   updateTimes();
+  syncStep();
   updateDiag();
 
   // 每 3 秒问一次“现在走的是直连还是中继”
@@ -760,7 +775,9 @@ function tick() {
       S.pathInfo = p;
     });
   }
+}
 
+function syncStep() {
   const st = S.authState;
   if (!st || !st.playing) return;
   if (!S.currentHash) return;
@@ -781,18 +798,38 @@ function tick() {
 
   const diffMs = (S.audio.currentTime - target) * 1000;
   S.lastDiff = diffMs;
-  const act = driftAction(diffMs);
+  S.errHistory.push(Math.round(diffMs));
+  if (S.errHistory.length > 8) S.errHistory.shift();
 
-  if (act.mode === 'seek') {
-    try {
-      S.audio.currentTime = target;
-    } catch {}
-    S.audio.playbackRate = 1;
-  } else if (act.mode === 'rate') {
-    S.audio.playbackRate = act.rate;
-  } else if (S.audio.playbackRate !== 1) {
-    S.audio.playbackRate = 1;
+  // ① 差得太多（比如拖了进度条没走 applyState）：必须真跳一次
+  if (Math.abs(diffMs) > 1500) {
+    if (Date.now() - S.lastSeekAt > 800) {
+      S.lastSeekAt = Date.now();
+      S.realigns += 1;
+      S.bias = 0;
+      hardSeek(target);
+    }
+    return;
   }
+
+  // ② 几百毫秒的偏差：不动播放器，改“时间基准”。
+  //    听感上完全无感，而且能慢慢收敛，不会像变速那样发颤。
+  if (Math.abs(diffMs) > 250) {
+    const step = Math.max(-300, Math.min(300, diffMs * 0.5));
+    S.bias = Math.max(-4000, Math.min(4000, S.bias + step));
+  }
+}
+
+/** iOS 上播放中直接改 currentTime 有时不生效，先暂停再改再播最可靠 */
+async function hardSeek(pos) {
+  try {
+    const wasPlaying = !S.audio.paused;
+    if (wasPlaying) S.audio.pause();
+    S.audio.currentTime = Math.max(0, pos);
+    await S.audio.play();
+    S.lastDiff = 0;
+    uiPlaying(true);
+  } catch {}
 }
 
 /* ------------------------------------------------------------------ 界面 */
@@ -1070,6 +1107,9 @@ function updateDiag() {
     `时钟偏移    ${S.isHost ? '0（基准）' : S.offset.toFixed(1) + ' ms'}`,
     `对时样本    ${S.samples.length} 个，最小 RTT ${rtts.length ? Math.min(...rtts) + ' ms' : '—'}`,
     `当前误差    ${Math.round(S.lastDiff)} ms`,
+    `校准偏置    ${Math.round(S.bias)} ms（越大说明对时越不准）`,
+    `误差历史    ${S.errHistory.slice(-6).join(' / ') || '—'}`,
+    `硬对齐次数  ${S.realigns}`,
     `播放速度    ${S.audio.playbackRate.toFixed(3)}`,
     `本地曲库    ${S.tracks.size} 首`,
     `对方曲库    ${S.peerTracks.size} 首`,
