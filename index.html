@@ -5,12 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>一起听</title>
 <meta name="theme-color" content="#0b1220" />
-<meta name="app-version" content="v0.3.8" />
+<meta name="app-version" content="v0.4.0" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <meta name="apple-mobile-web-app-title" content="一起听" />
 <link rel="manifest" href="./manifest.webmanifest" />
-<link rel="stylesheet" href="./css/style.css?v=v0.3.8" />
+<link rel="stylesheet" href="./css/style.css?v=v0.4.0" />
 </head>
 <body>
 
@@ -22,6 +22,7 @@
     <button id="btnConnect" class="btn primary">连接</button>
     <button id="btnDisconnect" class="btn ghost" hidden>断开</button>
     <button id="btnCall" class="btn ghost" hidden>🎤 语音</button>
+    <button id="btnVideo" class="btn ghost" hidden>📹 视频</button>
     <button id="btnMute" class="btn ghost" hidden>静音</button>
     <button id="btnSettings" class="btn ghost" title="设置">⚙</button>
   </div>
@@ -64,6 +65,7 @@
       <button id="btnToggle" class="btn round" title="播放 / 暂停">▶</button>
       <button id="btnNext" class="btn round sm" title="下一首">⏭</button>
       <button id="btnMode" class="btn small" title="切换播放模式">顺序</button>
+      <button id="btnImmerse" class="btn small" title="沉浸模式">沉浸</button>
       <div class="offset">
         <span class="label">个人延迟补偿</span>
         <input id="offset" type="range" min="-500" max="500" step="10" value="0" />
@@ -137,6 +139,43 @@
 </aside>
 <button id="btnDiag" class="diag-toggle" title="诊断面板">i</button>
 
+<div id="videoOverlay" class="video-overlay" hidden>
+  <video id="remoteVideo" autoplay playsinline></video>
+  <video id="localVideo" autoplay playsinline muted></video>
+  <div class="video-controls">
+    <button id="btnCamToggle" class="btn ghost small">关摄像头</button>
+    <button id="btnVideoMute" class="btn ghost small">静音</button>
+    <button id="btnVideoHangup" class="btn primary small">挂断</button>
+  </div>
+</div>
+
+<div id="immerse" class="immerse" hidden>
+  <button id="btnExitImmerse" class="immerse-exit" title="退出沉浸模式">✕</button>
+
+  <div class="immerse-stage">
+    <div class="sleeve-wrap">
+      <div class="vinyl-pos" id="vinylPos">
+        <div class="vinyl" id="vinyl"><span class="vinyl-label">♪</span></div>
+      </div>
+      <div class="sleeve"><span class="sleeve-note">♪</span></div>
+    </div>
+
+    <div class="immerse-info">
+      <div class="immerse-title" id="immTitle">还没有在放歌</div>
+      <div class="immerse-sub" id="immSub">横过来，像把唱片从封套里抽出来</div>
+
+      <input id="immSeek" class="seek" type="range" min="0" max="1000" value="0" step="1" />
+      <div class="immerse-times"><span id="immCur">0:00</span><span id="immDur">0:00</span></div>
+
+      <div class="immerse-controls">
+        <button id="immPrev" class="btn round sm" title="上一首">⏮</button>
+        <button id="immToggle" class="btn round" title="播放 / 暂停">▶</button>
+        <button id="immNext" class="btn round sm" title="下一首">⏭</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <div id="updateBar" class="update-bar" hidden>
   <span id="updateText">有新版本</span>
   <button id="btnReload" class="btn primary small">刷新</button>
@@ -150,6 +189,6 @@
 <audio id="remoteAudio" autoplay playsinline hidden></audio>
 
 <script src="./vendor/mqtt.min.js"></script>
-<script type="module" src="./js/app.js?v=v0.3.8"></script>
+<script type="module" src="./js/app.js?v=v0.4.0"></script>
 </body>
 </html>
