@@ -1,10 +1,10 @@
-import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js?v=v0.6.0';
-import { Peer } from './peer.js?v=v0.6.0';
-import { MqttLink } from './signaling.js?v=v0.6.0';
-import * as store from './store.js?v=v0.6.0';
-import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js?v=v0.6.0';
-import { sendFile, parseFrame } from './transfer.js?v=v0.6.0';
-import { readZipDirectory, readZipEntry, commonRoot, folderOf } from './zip.js?v=v0.6.0';
+import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js?v=v0.6.1';
+import { Peer } from './peer.js?v=v0.6.1';
+import { MqttLink } from './signaling.js?v=v0.6.1';
+import * as store from './store.js?v=v0.6.1';
+import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js?v=v0.6.1';
+import { sendFile, parseFrame } from './transfer.js?v=v0.6.1';
+import { readZipDirectory, readZipEntry, commonRoot, folderOf } from './zip.js?v=v0.6.1';
 
 /* ------------------------------------------------------------------ 状态 */
 const S = {
@@ -80,7 +80,7 @@ const S = {
 };
 
 /* ------------------------------------------------------------------ 启动 */
-const VERSION = 'v0.6.0';
+const VERSION = 'v0.6.1';
 boot();
 
 async function boot() {
@@ -575,52 +575,56 @@ function mimeOf(name) {
 }
 
 
+async function importOne(file, folder) {
+  if (!isAudioFile(file)) return 'skip';
+  const hash = await fileId(file);
+  if (S.tracks.has(hash)) return 'dup';
+  const duration = await probeDuration(file);
+  const track = {
+    hash,
+    name: file.name,
+    size: file.size,
+    type: file.type || mimeOf(file.name),
+    duration,
+    folder: folder || '',
+    addingAt: Date.now(),
+    blob: file,
+  };
+  try {
+    await store.putTrack(track);
+    S.tracks.set(hash, track);
+    return 'added';
+  } catch (err) {
+    console.warn(err);
+    return 'fail';
+  }
+}
+
 async function importEntries(entries) {
   if (!entries.length) return;
   const total = entries.length;
   let added = 0;
   let skipped = 0;
+  let failed = 0;
   let i = 0;
   for (const item of entries) {
     i++;
-    const file = item.file;
-    if (!isAudioFile(file)) {
-      skipped++;
-      continue;
-    }
-    if (total > 1) showTransfer(`导入 ${i}/${total} · ${file.name}`, 0);
-    const hash = await fileId(file);
-    if (S.tracks.has(hash)) {
-      skipped++;
-      continue;
-    }
-    const duration = await probeDuration(file);
-    const track = {
-      hash,
-      name: file.name,
-      size: file.size,
-      type: file.type || mimeOf(file.name),
-      duration,
-      folder: item.folder || '',
-      addingAt: Date.now(),
-      blob: file,
-    };
-    try {
-      await store.putTrack(track);
-      S.tracks.set(hash, track);
-      added++;
-    } catch (err) {
-      toast(`保存失败（空间可能不够）：${file.name}`);
-      console.warn(err);
-    }
+    if (total > 1) showTransfer(`导入 ${i}/${total} · ${item.file.name}`, i / total);
+    const r = await importOne(item.file, item.folder);
+    if (r === 'added') added++;
+    else if (r === 'fail') failed++;
+    else skipped++;
   }
   hideTransfer();
   renderTracks();
   sendLib();
   if (total > 1) {
-    toast(`导入完成：新增 ${added} 首${skipped ? `，跳过 ${skipped} 首` : ''}`, 4000);
-  } else if (!added && !skipped) {
-    toast('没有可导入的音频');
+    const parts = [`新增 ${added} 首`];
+    if (skipped) parts.push(`跳过 ${skipped} 首`);
+    if (failed) parts.push(`失败 ${failed} 首`);
+    toast(`导入完成：${parts.join('，')}`, 4000);
+  } else if (failed) {
+    toast('保存失败，可能是设备存储不够', 4000);
   }
 }
 
@@ -647,29 +651,44 @@ async function importZipFile(file) {
   try {
     zip = await readZipDirectory(file);
   } catch (err) {
-    return toast('读取压缩包失败：' + err.message, 4000);
+    return toast('读取压缩包失败：' + (err.message || err), 7000);
   }
   const audioEntries = zip.entries.filter((e) => AUDIO_RE.test(e.name));
   if (!audioEntries.length) return toast('压缩包里没找到音频文件', 4000);
   const root = commonRoot(zip.entries.map((e) => e.name));
-  const out = [];
+  if (file.size > 600 * 1024 * 1024) {
+    toast(`这个包 ${humanSize(file.size)}，边解压边导入，需要点时间`, 5000);
+  }
+
+  let added = 0;
+  let dup = 0;
+  let failed = 0;
   let done = 0;
+  // 一条一条处理：解压一条就存一条，立刻释放，避免整包占内存
   for (const entry of audioEntries) {
     done++;
-    showTransfer(`解压 ${done}/${audioEntries.length}`, done / audioEntries.length);
+    showTransfer(`解压导入 ${done}/${audioEntries.length}`, done / audioEntries.length);
     try {
       const blob = await readZipEntry(zip, entry);
       const name = entry.name.split('/').pop();
-      out.push({
-        file: new File([blob], name, { type: mimeOf(name) }),
-        folder: folderOf(entry.name, root),
-      });
+      const f = new File([blob], name, { type: mimeOf(name) });
+      const r = await importOne(f, folderOf(entry.name, root));
+      if (r === 'added') added++;
+      else if (r === 'dup') dup++;
+      else if (r === 'skip') continue;
+      else failed++;
     } catch (err) {
+      failed++;
       console.warn('解压失败', entry.name, err);
     }
   }
   hideTransfer();
-  await importEntries(out);
+  renderTracks();
+  sendLib();
+  const parts = [`新增 ${added} 首`];
+  if (dup) parts.push(`已有 ${dup} 首`);
+  if (failed) parts.push(`失败 ${failed} 首`);
+  toast(`压缩包导入完成：${parts.join('，')}`, 5000);
 }
 
 function onWant(hash) {

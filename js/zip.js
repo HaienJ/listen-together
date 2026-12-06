@@ -1,5 +1,8 @@
 // 极简 zip 读取：只做「列出条目」和「取出一条的字节」，不依赖第三方库。
 // 支持 store（不压缩）和 deflate 两种，够用来导入音乐压缩包。
+//
+// 关键设计：全程按「块」读文件（Blob.slice），绝不把整个包读进内存。
+// 手机上 1GB 级的压缩包如果整体 arrayBuffer()，会直接内存爆掉、报 NotReadableError。
 
 /** zip 里的文件名可能是 GBK（中文 Windows 压出来的），按标志位判断 */
 export function decodeZipName(bytes, flags) {
@@ -11,60 +14,103 @@ export function decodeZipName(bytes, flags) {
   }
 }
 
-/** 读中央目录，返回 { u8, dv, entries } */
-export async function readZipDirectory(file) {
-  const buf = await file.arrayBuffer();
-  const dv = new DataView(buf);
-  const u8 = new Uint8Array(buf);
-
-  // 从尾部往前找 EOCD（0x06054b50），注释最长 64KB
-  let eocd = -1;
-  const min = Math.max(0, buf.byteLength - 66000);
-  for (let i = buf.byteLength - 22; i >= min; i--) {
+/** 只读尾部那一小段，找 EOCD（目录结束标记） */
+async function findEocd(file) {
+  const size = file.size;
+  if (!size) throw new Error('这个文件是空的');
+  const tailLen = Math.min(size, 66000); // 注释最长 64KB
+  const tailStart = size - tailLen;
+  let tail;
+  try {
+    tail = new Uint8Array(await file.slice(tailStart, size).arrayBuffer());
+  } catch (err) {
+    throw new Error('读不到这个文件：可能还在云盘里没下载，或文件已被移动');
+  }
+  const dv = new DataView(tail.buffer, tail.byteOffset, tail.byteLength);
+  for (let i = tail.length - 22; i >= 0; i--) {
     if (dv.getUint32(i, true) === 0x06054b50) {
-      eocd = i;
-      break;
+      return { tail, dv, tailStart, eocd: i };
     }
   }
-  if (eocd < 0) throw new Error('不是有效的 zip 文件');
+  throw new Error('不是有效的 zip 文件（找不到目录结构）');
+}
 
+/** 读中央目录，返回 { file, entries } */
+export async function readZipDirectory(file) {
+  const { dv, tailStart, eocd } = await findEocd(file);
   const count = dv.getUint16(eocd + 10, true);
-  let off = dv.getUint32(eocd + 16, true);
+  if (count === 0xffff) {
+    throw new Error('这个压缩包太大（ZIP64），请分卷压缩');
+  }
+  const cenSize = dv.getUint32(eocd + 12, true);
+  const cenOffset = dv.getUint32(eocd + 16, true);
+  if (!cenSize || cenOffset === 0xffffffff) {
+    throw new Error('这个压缩包太大（ZIP64），请分卷压缩');
+  }
+
+  let cen;
+  try {
+    cen = new Uint8Array(await file.slice(cenOffset, cenOffset + cenSize).arrayBuffer());
+  } catch (err) {
+    throw new Error('读不到压缩包的目录，文件可能不完整');
+  }
+  const cdv = new DataView(cen.buffer, cen.byteOffset, cen.byteLength);
+
   const entries = [];
+  let off = 0;
   for (let i = 0; i < count; i++) {
-    if (dv.getUint32(off, true) !== 0x02014b50) break;
-    const flags = dv.getUint16(off + 8, true);
-    const method = dv.getUint16(off + 10, true);
-    const csize = dv.getUint32(off + 20, true);
-    const usize = dv.getUint32(off + 24, true);
-    const nameLen = dv.getUint16(off + 28, true);
-    const extraLen = dv.getUint16(off + 30, true);
-    const commentLen = dv.getUint16(off + 32, true);
-    const localOff = dv.getUint32(off + 42, true);
-    const rawName = decodeZipName(u8.subarray(off + 46, off + 46 + nameLen), flags);
+    if (off + 46 > cen.length || cdv.getUint32(off, true) !== 0x02014b50) break;
+    const flags = cdv.getUint16(off + 8, true);
+    const method = cdv.getUint16(off + 10, true);
+    const csize = cdv.getUint32(off + 20, true);
+    const usize = cdv.getUint32(off + 24, true);
+    const nameLen = cdv.getUint16(off + 28, true);
+    const extraLen = cdv.getUint16(off + 30, true);
+    const commentLen = cdv.getUint16(off + 32, true);
+    const localOff = cdv.getUint32(off + 42, true);
+    const rawName = decodeZipName(
+      cen.subarray(off + 46, off + 46 + nameLen),
+      flags
+    );
     // 有的打包工具（比如 PowerShell 的 Compress-Archive）用反斜杠当分隔符，
     // 不合 zip 规范，这里统一转成正斜杠，否则目录结构和文件名都会错
     const name = rawName.replace(/\\/g, '/');
     if (!name.endsWith('/')) {
+      if (csize === 0xffffffff || usize === 0xffffffff) {
+        throw new Error('压缩包里有超过 4GB 的文件（ZIP64），暂不支持');
+      }
       entries.push({ name, method, csize, usize, localOff });
     }
     off += 46 + nameLen + extraLen + commentLen;
   }
-  return { u8, dv, entries };
+  return { file, size: file.size, entries };
 }
 
-/** 取出一条的内容（返回 Blob） */
+/** 取出一条的内容（只读这一条需要的那几 MB） */
 export async function readZipEntry(zip, entry) {
-  const { u8, dv } = zip;
-  const p = entry.localOff;
-  if (dv.getUint32(p, true) !== 0x04034b50) throw new Error('数据损坏');
-  const nameLen = dv.getUint16(p + 26, true);
-  const extraLen = dv.getUint16(p + 28, true);
-  const start = p + 30 + nameLen + extraLen;
-  const raw = u8.subarray(start, start + entry.csize);
-  if (entry.method === 0) return new Blob([raw]);
+  const need = 30 + 1024; // 本地头 + 文件名/扩展段（留足余量）
+  let head;
+  try {
+    head = new Uint8Array(
+      await zip.file.slice(entry.localOff, Math.min(zip.size, entry.localOff + need)).arrayBuffer()
+    );
+  } catch (err) {
+    throw new Error('读不到这一条的头部');
+  }
+  const dv = new DataView(head.buffer, head.byteOffset, head.byteLength);
+  if (head.length < 30 || dv.getUint32(0, true) !== 0x04034b50) {
+    throw new Error('数据损坏');
+  }
+  const nameLen = dv.getUint16(26, true);
+  const extraLen = dv.getUint16(28, true);
+  const dataStart = entry.localOff + 30 + nameLen + extraLen;
+  const dataEnd = dataStart + entry.csize;
+  if (dataEnd > zip.size) throw new Error('数据超出文件范围');
+
+  const raw = zip.file.slice(dataStart, dataEnd);
+  if (entry.method === 0) return raw;
   if (entry.method === 8) {
-    const stream = new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+    const stream = raw.stream().pipeThrough(new DecompressionStream('deflate-raw'));
     return await new Response(stream).blob();
   }
   throw new Error('不支持的压缩方式（只认 store / deflate）');
