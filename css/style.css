@@ -295,11 +295,8 @@ dialog.sheet::backdrop { background: #0008; backdrop-filter: blur(3px); }
   width: 96px; height: 128px; object-fit: cover;
   border-radius: 12px; border: 1px solid #ffffff33;
   background: #0b1220;
-  transform: scaleX(-1);
   box-shadow: 0 10px 30px #000a;
 }
-/* 后置摄像头不镜像，否则文字会左右反 */
-#localVideo.back { transform: none; }
 .video-controls {
   position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%);
   display: flex; gap: 10px;
