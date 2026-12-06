@@ -4,6 +4,18 @@
 
 ---
 
+## 先想清楚：要部署哪一种
+
+| | 网页版 | APK |
+|---|---|---|
+| 谁需要 | 想直接发个链接就能用 | 安卓 / 鸿蒙手机 |
+| 需要服务器吗 | 需要一个 HTTPS 地址（GitHub Pages 免费） | **不需要**，网页已经打进包里 |
+| 更新方式 | 传文件到仓库 | 重新打包 → 重装 APK |
+
+装了 APK 的话可以跳过第一步的部署，直接从下面的「第二步」开始配对。
+
+---
+
 ## 第一步：放到公网（iPhone 必须有 HTTPS）
 
 GitHub Pages 免费、自带证书，全程网页点选，不用命令行。
@@ -11,8 +23,21 @@ GitHub Pages 免费、自带证书，全程网页点选，不用命令行。
 1. 打开 https://github.com/new ；
 2. **Repository name** 填 `listen-together`，选 **Public**，点 **Create repository**；
 3. 页面上点 **uploading an existing file**；
-4. 用资源管理器打开本文件夹（`listen-together`），**全选里面的内容**（`index.html`、`css`、`js`、`vendor`、`icons`、`manifest.webmanifest`、`.nojekyll`），
-   直接拖进浏览器网页上的上传框；
+4. 用资源管理器打开本文件夹（`listen-together`），**全选里面的内容**直接拖进网页上的上传框：
+
+   ```
+   index.html            必备
+   css/                  必备
+   js/                   必备
+   vendor/               必备
+   icons/                可有可无（桌面图标）
+   manifest.webmanifest  可有可无
+   .nojekyll             建议带上（防止下划线开头的文件被处理）
+   ```
+
+   > `README.md`、`DEPLOY.md`、`server.js`、`tests/`、`package.json`、`NEXT.md` 是开发和文档用的，
+   > 传不传都不影响运行。
+
 5. 等文件列表出来，点底部的 **Commit changes**；
 6. 进仓库的 **Settings → Pages**：
    - **Source** 选 `Deploy from a branch`
@@ -20,18 +45,20 @@ GitHub Pages 免费、自带证书，全程网页点选，不用命令行。
 7. 等 1~2 分钟，刷新这个页面，顶部会出现：
    `https://你的用户名.github.io/listen-together/`
 
-把这个网址发给自己，两台设备都打开它。
+把这个网址发给自己，两台设备都打开它。页面标题会显示版本号（如「一起听 v0.5.5」），
+以后核对有没有更新，看这个号最快。
 
 > 常见问题
 > - 打开是 404：等两分钟再看；确认 `index.html` 在仓库根目录，不是套在 `listen-together/listen-together/` 里。
 > - 页面能开但一直"正在连接信令"：见下面第三节。
+> - 打开是旧版本：见下面第五节的缓存说明。
 
 ---
 
 ## 第二步：两台设备、两个网络
 
 1. 手机 A 连家里 Wi-Fi，手机 B 用 4G（或反过来），**故意用不同网络**；
-2. 两边打开同一个网址；
+2. 两边打开同一个网址（或同一个 APK）；
 3. 填同一个房间码（如 `2026`）和口令（如 `1234`）；
 4. 各点「连接」；
 5. 连上后，A 导入一首歌 → 点播放；B 会自动收到文件并跟上。
@@ -64,13 +91,20 @@ iPhone 上要先「分享 → 添加到主屏幕」，从桌面图标打开，�
 
 ---
 
-## 第四步：加一个免费的 TURN（打不通时才需要）
+## 第四步：加一个 TURN（打不通时才需要）
 
-直连失败时，需要一个"中转站"帮忙转发。免费额度够两个人用很久。
+直连失败时，需要一个"中转站"帮忙转发音频/视频。
 
-1. 打开 https://www.metered.ca/tools/openrelay/ （或注册 https://dashboard.metered.ca 拿免费额度）；
-2. 在控制台里找到形如 `turn:xxx.metered.live:80` 的地址，以及 `username` / `credential`；
-3. 打开 `js/config.js`，把最后一行取消注释并替换成你自己的：
+> ⚠️ 网上常见的**免费 OpenRelay（openrelay.metered.ca）现在已经不可用了**，域名解析到保留地址，
+> 连上去必然失败。配置文件里那条已经删掉，别再照老教程加回去。
+
+现在可用的两条路：
+
+### 路线 A：Metered 免费额度（最快）
+
+1. 注册 https://dashboard.metered.ca （免费额度够两个人用很久）；
+2. 控制台里找到 TURN 地址与 `username` / `credential`；
+3. 打开 `js/config.js`，在数组末尾加一条：
 
 ```js
 export const ICE_SERVERS = [
@@ -83,14 +117,42 @@ export const ICE_SERVERS = [
 ];
 ```
 
-4. 重新上传 `js/config.js` 到 GitHub（网页上点该文件 → 铅笔图标 → 粘贴 → Commit），等一分钟生效。
+4. 重新上传 `js/config.js`（点进 `js` 文件夹 → Add file → Upload files）。
+
+### 路线 B：自建 coturn（更稳，要花钱）
+
+一台 ¥24/月 的轻量云服务器跑 coturn，自己掌控，不依赖别人家的额度。
+需要的话告诉我，我把配置和部署脚本写好。
 
 之后诊断面板的「通路」如果显示**中继（TURN）**，说明连接是靠它救回来的。
 
-### 另一个更稳但花钱的选择
+---
 
-一台 ¥24/月 的轻量云服务器跑 coturn，自己掌控，不依赖别人家的免费额度。
-需要的话告诉我，我把配置和部署脚本写好。
+## 第五步：以后怎么更新
+
+只上传**改动过的文件**，不用重传整个仓库。
+
+| 改了什么 | 要传哪个 |
+|---|---|
+| 逻辑、同步、传输、界面行为 | `js/app.js` |
+| 页面结构 | `index.html`（仓库根目录） |
+| 样式 | `css/style.css` |
+| STUN / TURN 配置 | `js/config.js` |
+| 连接层 | `js/peer.js` / `js/signaling.js` |
+
+**上传时必须先点进对应文件夹**（例如进 `js` 再上传 `app.js`）。
+停在根目录上传，文件会躺在根目录，页面照旧加载 `js/app.js`，表现就是"传了但没变化"。
+
+### 关于缓存
+
+脚本每次加载都带时间戳（`app.js?t=...`），所以**普通刷新就能拿到最新版本**。
+
+偶尔仍看到旧版，按这个顺序：
+
+1. 页面底部弹出「有新版本」时，点那个**刷新**按钮（它带时间戳跳转，绕开缓存）；
+2. 没有按钮就手动强制刷新（电脑 `Ctrl+Shift+R`，手机关掉标签重开）；
+3. 还是旧版 → 多半是文件没传对位置，去 GitHub 打开那个文件看看内容对不对；
+4. 核对版本号：标题栏的 `v0.5.x` 和 `js/app.js` 里的 `const VERSION` 应该一致。
 
 ---
 
@@ -99,4 +161,5 @@ export const ICE_SERVERS = [
 - **两边都用手机 4G**：运营商 CGNAT 下直连成功率低，没有 TURN 基本连不上；
 - **公司/学校网络**：常封 UDP，只能靠 TURN 的 443/TLS；
 - **iPhone 锁屏**：网页会被系统挂起，连接断开，回来要自动重连（已实现，约 2~5 秒）；
-- **GitHub Pages 在国内偶尔慢**：加载慢但能用，不影响连接本身。
+- **GitHub Pages 在国内偶尔慢**：加载慢但能用，不影响连接本身；
+- **视频通话比语音更吃带宽**（720p 约 1.2Mbps），4G 信号弱时先降级成语音。
