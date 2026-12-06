@@ -73,7 +73,7 @@ const S = {
 };
 
 /* ------------------------------------------------------------------ 启动 */
-const VERSION = 'v0.3.6';
+const VERSION = 'v0.3.7';
 boot();
 
 async function boot() {
@@ -122,6 +122,26 @@ async function boot() {
 
   setStatus('idle', '未连接');
   setInterval(tick, 1000);
+  setTimeout(checkUpdate, 3000);
+}
+
+/** 启动后问一下服务器上是哪个版本，比自己新就弹提示 */
+async function checkUpdate() {
+  try {
+    const res = await fetch(`./index.html?t=${Date.now()}`, { cache: 'no-store' });
+    if (!res.ok) return;
+    const html = await res.text();
+    const m = html.match(/name="app-version"\s+content="([^"]+)"/);
+    const remote = m ? m[1].trim() : '';
+    if (!remote || remote === VERSION) return;
+    const bar = $('#updateBar');
+    const text = $('#updateText');
+    if (!bar) return;
+    text.textContent = `有新版本 ${remote}`;
+    bar.hidden = false;
+  } catch {
+    // 离线或网络不通，静默跳过
+  }
 }
 
 /* ------------------------------------------------------------------ 工具 */
@@ -1744,6 +1764,11 @@ function bindUI() {
   $('#btnCallAccept').addEventListener('click', acceptCall);
   $('#btnCallReject').addEventListener('click', rejectCall);
   $('#btnSettings').addEventListener('click', openSettings);
+  $('#btnReload').addEventListener('click', () => {
+    // 带一个时间参数，绕开 GitHub Pages 的 10 分钟缓存
+    location.href = `./?t=${Date.now()}`;
+  });
+  $('#btnUpdateClose').addEventListener('click', () => ($('#updateBar').hidden = true));
   $('#btnSaveName').addEventListener('click', saveName);
   $('#btnExportChat').addEventListener('click', exportChat);
   $('#btnClearLib').addEventListener('click', clearLibrary);
