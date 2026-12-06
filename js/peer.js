@@ -201,6 +201,15 @@ export class Peer extends EventTarget {
     }
   }
 
+  /** 加一路摄像头，用法同 addAudio */
+  addVideo(track, stream) {
+    try {
+      return this.pc.addTrack(track, stream);
+    } catch {
+      return null;
+    }
+  }
+
   removeAudio(sender) {
     try {
       if (sender) this.pc.removeTrack(sender);
