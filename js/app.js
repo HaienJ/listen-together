@@ -76,7 +76,7 @@ const S = {
 };
 
 /* ------------------------------------------------------------------ 启动 */
-const VERSION = 'v0.5.0';
+const VERSION = 'v0.5.1';
 boot();
 
 async function boot() {
@@ -1593,6 +1593,20 @@ async function toggleVideoCall() {
   await startCallAsCaller(true);
 }
 
+/** 把轨道挂到连接上。老版本 peer.js 没有 addVideo 时退回 addAudio（两者内部一样） */
+function addTrackToPeer(track, stream, isVideo) {
+  if (!S.peer || !track) return null;
+  const fn =
+    isVideo && typeof S.peer.addVideo === 'function'
+      ? S.peer.addVideo
+      : S.peer.addAudio;
+  try {
+    return fn.call(S.peer, track, stream);
+  } catch {
+    return null;
+  }
+}
+
 async function startCallAsCaller(video) {
   if (!S.peer || !S.peer.isOpen) return toast('还没连上对方');
   await primeDuck(); // 借这次点击把音量控制建起来（iOS 必须有手势）
@@ -1601,8 +1615,8 @@ async function startCallAsCaller(video) {
     S.callStream = stream;
     S.muted = false;
     S.camOn = !!(video && stream.getVideoTracks().length);
-    S.callSender = S.peer.addAudio(stream.getAudioTracks()[0], stream);
-    if (S.camOn) S.videoSender = S.peer.addVideo(stream.getVideoTracks()[0], stream);
+    S.callSender = addTrackToPeer(stream.getAudioTracks()[0], stream, false);
+    if (S.camOn) S.videoSender = addTrackToPeer(stream.getVideoTracks()[0], stream, true);
     S.callMode = 'calling';
     S.peer.sendJson({ t: 'call-invite', video: S.camOn });
     await S.peer.renegotiate();
@@ -1653,8 +1667,8 @@ async function acceptCall() {
     S.callStream = stream;
     S.muted = false;
     S.camOn = !!(wantVideo && stream.getVideoTracks().length);
-    S.callSender = S.peer.addAudio(stream.getAudioTracks()[0], stream);
-    if (S.camOn) S.videoSender = S.peer.addVideo(stream.getVideoTracks()[0], stream);
+    S.callSender = addTrackToPeer(stream.getAudioTracks()[0], stream, false);
+    if (S.camOn) S.videoSender = addTrackToPeer(stream.getVideoTracks()[0], stream, true);
     S.callMode = 'active';
     S.peer.sendJson({ t: 'call-accept' });
     await S.peer.renegotiate();
@@ -1827,11 +1841,11 @@ function reattachCall(peer) {
     return;
   }
   audio.enabled = !S.muted;
-  S.callSender = peer.addAudio(audio, S.callStream);
+  S.callSender = addTrackToPeer(audio, S.callStream, false);
   const video = S.callStream.getVideoTracks()[0];
   if (video && video.readyState === 'live') {
     video.enabled = S.camOn;
-    S.videoSender = peer.addVideo(video, S.callStream);
+    S.videoSender = addTrackToPeer(video, S.callStream, true);
   }
   peer.renegotiate().catch(() => {});
 }
