@@ -1,9 +1,9 @@
-import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js?v=v0.5.8';
-import { Peer } from './peer.js?v=v0.5.8';
-import { MqttLink } from './signaling.js?v=v0.5.8';
-import * as store from './store.js?v=v0.5.8';
-import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js?v=v0.5.8';
-import { sendFile, parseFrame } from './transfer.js?v=v0.5.8';
+import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js?v=v0.5.9';
+import { Peer } from './peer.js?v=v0.5.9';
+import { MqttLink } from './signaling.js?v=v0.5.9';
+import * as store from './store.js?v=v0.5.9';
+import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js?v=v0.5.9';
+import { sendFile, parseFrame } from './transfer.js?v=v0.5.9';
 
 /* ------------------------------------------------------------------ 状态 */
 const S = {
@@ -78,7 +78,7 @@ const S = {
 };
 
 /* ------------------------------------------------------------------ 启动 */
-const VERSION = 'v0.5.8';
+const VERSION = 'v0.5.9';
 boot();
 
 async function boot() {
@@ -233,12 +233,26 @@ async function connect() {
     S.mqtt = link;
     setStatus('waiting', '把房间码和口令发给对方，等他进来');
     await sayHello();
-    $('#btnConnect').hidden = true;
-    $('#btnDisconnect').hidden = false;
+    updateTopbar();
   } catch (err) {
     setStatus('error', '连接失败');
     toast(err.message || '连接失败');
   }
+}
+
+/** 顶栏状态：未连 → 输入房间码；等待对方 → 显示断开；连上对方 → 收起输入，换成功通按钮 */
+function updateTopbar() {
+  const linked = !!S.mqtt;
+  const peerOpen = !!(S.peer && S.peer.isOpen);
+  const hideInputs = linked && peerOpen;
+  ['#roomCode', '#pin'].forEach((sel) => {
+    const el = $(sel);
+    if (el) el.hidden = hideInputs;
+  });
+  const con = $('#btnConnect');
+  if (con) con.hidden = linked;
+  const dis = $('#btnDisconnect');
+  if (dis) dis.hidden = !linked;
 }
 
 async function sayHello() {
@@ -266,8 +280,7 @@ function disconnect() {
   endCall(false);
   setStatus('idle', '未连接');
   renderPeer();
-  $('#btnConnect').hidden = false;
-  $('#btnDisconnect').hidden = true;
+  updateTopbar();
   stopPing();
   stopAnchorLoop();
 }
@@ -1939,6 +1952,7 @@ function updateCallUI() {
   if (cam) cam.textContent = S.camOn ? '关摄像头' : '开摄像头';
   const vm = $('#btnVideoMute');
   if (vm) vm.textContent = S.muted ? '取消静音' : '静音';
+  updateTopbar();
 }
 
 /** 重连后把音视频接回去（新的连接对象不认旧轨道） */
