@@ -304,6 +304,37 @@ dialog.sheet::backdrop { background: #0008; backdrop-filter: blur(3px); }
   padding: 10px 14px; border-radius: 999px;
   background: #0b1220cc; border: 1px solid var(--line);
   backdrop-filter: blur(8px);
+  flex-wrap: wrap; justify-content: center;
+}
+
+/* 对方关掉摄像头时的提示 */
+.video-off-hint {
+  position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  padding: 10px 18px; border-radius: 999px;
+  background: #0b1220cc; border: 1px solid var(--line);
+  color: var(--muted); font-size: 13px;
+  backdrop-filter: blur(6px);
+  pointer-events: none;
+}
+
+/* 缩小成小窗：只占右下角一块，其余区域正常用 */
+.video-overlay.mini {
+  inset: auto 16px 16px auto;
+  width: 150px; height: 200px;
+  border-radius: 14px; overflow: hidden;
+  border: 1px solid #ffffff33;
+  box-shadow: 0 16px 44px #000b;
+  background: #05070d;
+}
+.video-overlay.mini #remoteVideo { width: 100%; height: 100%; border-radius: 0; }
+.video-overlay.mini #localVideo { display: none; }
+.video-overlay.mini .video-controls { display: none; }
+.video-overlay.mini .video-off-hint { font-size: 11px; padding: 6px 10px; max-width: 130px; text-align: center; }
+.mini-restore {
+  position: fixed; right: 20px; bottom: 196px;
+  width: 30px; height: 30px; border-radius: 50%;
+  border: 1px solid #ffffff33; background: #0b1220dd; color: #cfe0ff;
+  font-size: 13px; cursor: pointer; z-index: 2;
 }
 
 /* ---------- 沉浸模式 ---------- */
