@@ -55,6 +55,8 @@ const S = {
   callSender: null,
   name: '',
   peerName: '',
+  duckEnabled: true,
+  soundOn: true,
   stats: { songs: 0, seconds: 0, days: {} },
   lastStatAt: 0,
   lastStatSave: 0,
@@ -70,7 +72,7 @@ const S = {
 };
 
 /* ------------------------------------------------------------------ 启动 */
-const VERSION = 'v0.3.3';
+const VERSION = 'v0.3.5';
 boot();
 
 async function boot() {
@@ -85,6 +87,8 @@ async function boot() {
   restorePrefs();
   try {
     S.name = localStorage.getItem('lt-name') || '';
+    S.duckEnabled = localStorage.getItem('lt-duck') !== '0';
+    S.soundOn = localStorage.getItem('lt-sound') !== '0';
   } catch {}
   loadStats();
   bindUI();
@@ -1027,6 +1031,74 @@ async function hardSeek(pos) {  try {
   } catch {}
 }
 
+/* ------------------------------------------------------------------ 通话时压低音乐 */
+// iPhone 的 Safari 会忽略 audio.volume，所以走 Web Audio 的增益节点。
+// 代价：音频被接管到网页混音里，极端情况下后台播放会受影响——所以给了开关。
+let audioCtx = null;
+let gainNode = null;
+let duckReady = false;
+
+function ensureDuckGraph() {
+  if (duckReady) return true;
+  if (!S.audio) return false;
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return false;
+  try {
+    audioCtx = new AC();
+    const src = audioCtx.createMediaElementSource(S.audio);
+    gainNode = audioCtx.createGain();
+    gainNode.gain.value = 1;
+    src.connect(gainNode);
+    gainNode.connect(audioCtx.destination);
+    duckReady = true;
+    return true;
+  } catch (err) {
+    console.warn('无法建立音量控制', err);
+    duckReady = false;
+    return false;
+  }
+}
+
+function setDuck(on) {
+  const v = on ? 0.2 : 1;
+  if (!on && !duckReady) {
+    try {
+      S.audio.volume = 1;
+    } catch {}
+    return;
+  }
+  if (ensureDuckGraph()) {
+    try {
+      if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+      gainNode.gain.setTargetAtTime(v, audioCtx.currentTime, 0.06);
+    } catch {
+      if (gainNode) gainNode.gain.value = v;
+    }
+    try {
+      S.audio.volume = 1; // 交给增益节点，避免双重衰减
+    } catch {}
+  } else {
+    try {
+      S.audio.volume = v;
+    } catch {}
+  }
+}
+
+/** 必须在用户点击的调用链里执行，否则 iOS 会建一个永远挂起的音频上下文 */
+async function primeDuck() {
+  if (!S.duckEnabled) return false;
+  if (!ensureDuckGraph()) return false;
+  try {
+    if (audioCtx.state !== 'running') await audioCtx.resume();
+  } catch {}
+  return audioCtx.state === 'running';
+}
+
+function applyDuckForCall() {
+  const shouldDuck = S.duckEnabled && S.callMode === 'active';
+  setDuck(shouldDuck);
+}
+
 /* ------------------------------------------------------------------ 设置 / 记录 */
 const pad2 = (n) => String(n).padStart(2, '0');
 function dateKey(d = new Date()) {
@@ -1073,6 +1145,10 @@ function updateSettingsView() {
 function openSettings() {
   const input = $('#nameInput');
   if (input) input.value = S.name || '';
+  const duck = $('#optDuck');
+  if (duck) duck.checked = !!S.duckEnabled;
+  const sound = $('#optSound');
+  if (sound) sound.checked = !!S.soundOn;
   updateSettingsView();
   const dlg = $('#dlgSettings');
   if (dlg && dlg.showModal) {
@@ -1144,6 +1220,65 @@ function exportChat() {
     .join('\n');
   downloadText(`一起听聊天_${dateKey()}.txt`, head + body);
   toast('已导出到下载文件夹');
+}
+
+/* ------------------------------------------------------------------ 消息提醒 */
+let beepCtx = null;
+let unread = 0;
+
+function ensureBeepCtx() {
+  if (beepCtx) return beepCtx;
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return null;
+  try {
+    beepCtx = new AC();
+  } catch {
+    return null;
+  }
+  return beepCtx;
+}
+
+/** 两声短提示音。直接连到输出，所以通话降音时它仍然是原音量 */
+function beep() {
+  if (!S.soundOn) return;
+  const ctx = ensureBeepCtx();
+  if (!ctx) return;
+  if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+  const t0 = ctx.currentTime + 0.01;
+  [880, 1180].forEach((freq, i) => {
+    try {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+      const at = t0 + i * 0.09;
+      g.gain.setValueAtTime(0.0001, at);
+      g.gain.exponentialRampToValueAtTime(0.09, at + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, at + 0.08);
+      osc.connect(g);
+      g.connect(ctx.destination);
+      osc.start(at);
+      osc.stop(at + 0.1);
+    } catch {}
+  });
+}
+
+function updateUnreadUI() {
+  document.title = (unread ? `(${unread}) ` : '') + `一起听 ${VERSION}`;
+  const hint = $('#chatHint');
+  if (hint && unread) hint.textContent = `${unread} 条新消息`;
+  else if (hint) updateHints();
+}
+
+function markUnread() {
+  unread += 1;
+  updateUnreadUI();
+}
+
+function clearUnread() {
+  if (!unread) return;
+  unread = 0;
+  updateUnreadUI();
 }
 
 /* ------------------------------------------------------------------ 播放列表 */
@@ -1351,6 +1486,7 @@ async function toggleCall() {
 
 async function startCallAsCaller() {
   if (!S.peer || !S.peer.isOpen) return toast('还没连上对方');
+  await primeDuck(); // 借这次点击把音量控制建起来（iOS 必须有手势）
   try {
     const stream = await getMic();
     S.callStream = stream;
@@ -1396,6 +1532,7 @@ function onCallInvite() {
 async function acceptCall() {
   showCallBanner(false);
   if (!S.peer) return;
+  await primeDuck();
   try {
     const stream = await getMic();
     S.callStream = stream;
@@ -1405,6 +1542,7 @@ async function acceptCall() {
     S.peer.sendJson({ t: 'call-accept' });
     await S.peer.renegotiate();
     attachRemoteAudio();
+    applyDuckForCall();
     updateCallUI();
     toast('通话已接通');
   } catch (err) {
@@ -1417,6 +1555,7 @@ function rejectCall() {
   showCallBanner(false);
   if (S.peer) S.peer.sendJson({ t: 'call-reject' });
   S.callMode = 'idle';
+  applyDuckForCall();
   updateCallUI();
 }
 
@@ -1424,6 +1563,7 @@ function onCallAccept() {
   clearTimeout(startCallAsCaller._t);
   S.callMode = 'active';
   attachRemoteAudio();
+  applyDuckForCall();
   updateCallUI();
   toast('对方已接听');
 }
@@ -1458,6 +1598,7 @@ function endCall(notify) {
   const el = $('#remoteAudio');
   if (el) el.srcObject = null;
   showCallBanner(false);
+  applyDuckForCall();
   updateCallUI();
 }
 
@@ -1556,12 +1697,41 @@ function bindUI() {
   $('#btnPrev').addEventListener('click', () => requestPrev());
   $('#btnMode').addEventListener('click', () => cycleMode());
   $('#btnFetchAll').addEventListener('click', () => fetchAll());
+  // 保险：任何一次点击都尝试把音频上下文唤醒（iOS 切后台后常会挂起）
+  document.addEventListener(
+    'click',
+    () => {
+      if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+      // 顺便把提示音的上下文建起来（必须有手势，否则会一直是挂起状态）
+      const ctx = ensureBeepCtx();
+      if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {});
+    },
+    true
+  );
   $('#btnCallAccept').addEventListener('click', acceptCall);
   $('#btnCallReject').addEventListener('click', rejectCall);
   $('#btnSettings').addEventListener('click', openSettings);
   $('#btnSaveName').addEventListener('click', saveName);
   $('#btnExportChat').addEventListener('click', exportChat);
   $('#btnClearLib').addEventListener('click', clearLibrary);
+  $('#optDuck').addEventListener('change', (e) => {
+    S.duckEnabled = !!e.target.checked;
+    try {
+      localStorage.setItem('lt-duck', S.duckEnabled ? '1' : '0');
+    } catch {}
+    applyDuckForCall();
+    if (S.callMode === 'active') {
+      toast(S.duckEnabled ? '通话时音乐自动降到 20%' : '通话时不再降低音乐音量');
+    }
+  });
+  $('#optSound').addEventListener('change', (e) => {
+    S.soundOn = !!e.target.checked;
+    try {
+      localStorage.setItem('lt-sound', S.soundOn ? '1' : '0');
+    } catch {}
+    if (S.soundOn) beep();
+    toast(S.soundOn ? '新消息会响一下' : '新消息不再响');
+  });
   $('#btnCloseSettings').addEventListener('click', () => {
     const dlg = $('#dlgSettings');
     if (dlg && dlg.close) {
@@ -1613,6 +1783,15 @@ function bindUI() {
     if (!text) return;
     input.value = '';
     sendChat(text);
+    clearUnread();
+  });
+
+  // 打开聊天、聚焦输入框、滚到底就当作“已读”
+  $('#chatInput').addEventListener('focus', clearUnread);
+  $('#chatLog').addEventListener('click', clearUnread);
+  $('#chatLog').addEventListener('scroll', () => {
+    const box = $('#chatLog');
+    if (box.scrollHeight - box.scrollTop - box.clientHeight < 40) clearUnread();
   });
 
   $('#btnDiag').addEventListener('click', () => {
@@ -1765,6 +1944,14 @@ function receiveChat(m) {
   S.chat.push(msg);
   store.addMessage(msg).catch(() => {});
   renderChat(msg);
+
+  // 提醒：声音 + 顶部提示 + 未读数
+  beep();
+  markUnread();
+  toast(`${S.peerName || '对方'}：${m.text.slice(0, 40)}`, 3200);
+  try {
+    navigator.vibrate && navigator.vibrate(60);
+  } catch {}
 }
 
 function sendHistory() {
