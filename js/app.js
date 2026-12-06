@@ -1,9 +1,9 @@
-import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js?v=v0.5.5';
-import { Peer } from './peer.js?v=v0.5.5';
-import { MqttLink } from './signaling.js?v=v0.5.5';
-import * as store from './store.js?v=v0.5.5';
-import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js?v=v0.5.5';
-import { sendFile, parseFrame } from './transfer.js?v=v0.5.5';
+import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js?v=v0.5.6';
+import { Peer } from './peer.js?v=v0.5.6';
+import { MqttLink } from './signaling.js?v=v0.5.6';
+import * as store from './store.js?v=v0.5.6';
+import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js?v=v0.5.6';
+import { sendFile, parseFrame } from './transfer.js?v=v0.5.6';
 
 /* ------------------------------------------------------------------ 状态 */
 const S = {
@@ -78,7 +78,7 @@ const S = {
 };
 
 /* ------------------------------------------------------------------ 启动 */
-const VERSION = 'v0.5.5';
+const VERSION = 'v0.5.6';
 boot();
 
 async function boot() {
@@ -1621,6 +1621,7 @@ async function startCallAsCaller(video) {
     S.muted = false;
     S.camOn = !!(video && stream.getVideoTracks().length);
     S.facing = 'user';
+    if (!S.camOn) hideVideoOverlayControls(); // 语音通话别把视频界面拉出来
     S.callSender = addTrackToPeer(stream.getAudioTracks()[0], stream, false);
     if (S.camOn) S.videoSender = addTrackToPeer(stream.getVideoTracks()[0], stream, true);
     S.callMode = 'calling';
@@ -1674,6 +1675,7 @@ async function acceptCall() {
     S.muted = false;
     S.camOn = !!(wantVideo && stream.getVideoTracks().length);
     S.facing = 'user';
+    if (!S.camOn) hideVideoOverlayControls(); // 语音通话别把视频界面拉出来
     S.callSender = addTrackToPeer(stream.getAudioTracks()[0], stream, false);
     if (S.camOn) S.videoSender = addTrackToPeer(stream.getVideoTracks()[0], stream, true);
     S.callMode = 'active';
@@ -1752,6 +1754,14 @@ function endCall(notify) {
   if (audio) audio.srcObject = null;
   const video = $('#remoteVideo');
   if (video) video.srcObject = null;
+  // 把上一通的远端轨道清干净，否则下次会被误判成还有视频
+  if (S.peer && S.peer.remoteStream) {
+    S.peer.remoteStream.getTracks().forEach((t) => {
+      try {
+        S.peer.remoteStream.removeTrack(t);
+      } catch {}
+    });
+  }
   showCallBanner(false);
   applyDuckForCall();
   updateCallUI();
@@ -1785,7 +1795,28 @@ function hideVideoOverlay() {
 function attachRemoteMedia() {
   if (!S.peer) return;
   const stream = S.peer.remoteStream;
-  const hasVideo = stream.getVideoTracks().length > 0;
+
+  // 上一通视频通话留下的轨道会变成 ended，但它仍然留在 stream 里。
+  // 不剔除的话，语音通话也会被当成「有视频」，弹出没有画面的视频界面。
+  stream
+    .getTracks()
+    .filter((t) => t.readyState === 'ended')
+    .forEach((t) => {
+      try {
+        stream.removeTrack(t);
+      } catch {}
+    });
+
+  const liveVideo = stream.getVideoTracks().filter((t) => t.readyState === 'live');
+  const hasVideo = liveVideo.length > 0;
+
+  // 对方中途关掉视频（轨道结束）时，把界面退回语音形态
+  liveVideo.forEach((t) => {
+    if (t._ltOnEnd) return;
+    t._ltOnEnd = true;
+    t.addEventListener('ended', () => attachRemoteMedia());
+  });
+
   const audioEl = $('#remoteAudio');
   const videoEl = $('#remoteVideo');
   if (hasVideo && videoEl) {
@@ -1798,7 +1829,15 @@ function attachRemoteMedia() {
     audioEl.srcObject = stream;
     audioEl.play().catch(() => {});
     showVideoOverlay(false);
+    hideVideoOverlayControls();
   }
+}
+
+/** 退回语音形态：收起视频界面，但别把对方的声音也掐了 */
+function hideVideoOverlayControls() {
+  showVideoOverlay(false);
+  setMiniVideo(false);
+  showVideoOff(false);
 }
 
 /** 前后置摄像头切换：重新取一路流，用 replaceTrack 换上去，不重新协商 */
