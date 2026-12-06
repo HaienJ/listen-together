@@ -281,6 +281,125 @@ dialog.sheet::backdrop { background: #0008; backdrop-filter: blur(3px); }
 .list.queue .row-title { font-size: 13px; }
 .row .idx { width: 18px; flex: 0 0 auto; color: var(--muted); font-size: 11.5px; text-align: right; }
 
+/* ---------- 视频通话 ---------- */
+.video-overlay {
+  position: fixed; inset: 0; z-index: 70;
+  background: #05070d;
+  display: flex; align-items: center; justify-content: center;
+}
+#remoteVideo {
+  width: 100%; height: 100%; object-fit: cover; background: #05070d;
+}
+#localVideo {
+  position: fixed; right: 16px; top: 16px;
+  width: 96px; height: 128px; object-fit: cover;
+  border-radius: 12px; border: 1px solid #ffffff33;
+  background: #0b1220;
+  transform: scaleX(-1);
+  box-shadow: 0 10px 30px #000a;
+}
+.video-controls {
+  position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%);
+  display: flex; gap: 10px;
+  padding: 10px 14px; border-radius: 999px;
+  background: #0b1220cc; border: 1px solid var(--line);
+  backdrop-filter: blur(8px);
+}
+
+/* ---------- 沉浸模式 ---------- */
+.immerse {
+  position: fixed; inset: 0; z-index: 80;
+  display: flex; align-items: center; justify-content: center;
+  padding: 3vmin;
+  background:
+    radial-gradient(1200px 700px at 26% 18%, #1b2544 0%, transparent 62%),
+    radial-gradient(900px 600px at 82% 88%, #241a3f 0%, transparent 60%),
+    #070b14;
+  overflow: hidden;
+}
+.immerse-stage {
+  display: flex; align-items: center; justify-content: center;
+  gap: 7vmin; width: 100%; max-width: 1400px;
+}
+.immerse-exit {
+  position: fixed; z-index: 2;
+  top: max(18px, env(safe-area-inset-top, 0px));
+  right: max(20px, env(safe-area-inset-right, 0px));
+  width: 38px; height: 38px; border-radius: 50%;
+  border: 1px solid var(--line); background: #0f1828cc; color: var(--muted);
+  font-size: 15px; cursor: pointer; backdrop-filter: blur(6px);
+}
+.immerse-exit:hover { color: var(--text); border-color: #3556a8; }
+
+/* 唱片 + 封套 */
+.sleeve-wrap {
+  position: relative; width: 44vmin; height: 44vmin; flex: 0 0 auto;
+  margin-right: 24vmin; /* 给滑出来的唱片留位置，否则会压住右边文字 */
+}
+.vinyl-pos {
+  position: absolute; inset: 0; z-index: 1;
+  transform: translateX(0) scale(0.94);
+  transition: transform 1s cubic-bezier(.22, .9, .24, 1);
+}
+.immerse.in .vinyl-pos { transform: translateX(52%) scale(1); }
+.vinyl {
+  width: 100%; height: 100%; border-radius: 50%;
+  background:
+    radial-gradient(circle at center, #101010 0 27%, #2b2b2b 27.5% 28.5%, #131313 29% 100%),
+    repeating-radial-gradient(circle at center, #161616 0 2px, #1e1e1e 2px 4px);
+  box-shadow: 0 24px 70px #000b, inset 0 0 60px #000;
+  display: grid; place-items: center;
+  animation: vinyl-spin 8s linear infinite;
+  animation-play-state: paused;
+}
+.vinyl.playing { animation-play-state: running; }
+@keyframes vinyl-spin { to { transform: rotate(360deg); } }
+.vinyl-label {
+  width: 30%; height: 30%; border-radius: 50%;
+  display: grid; place-items: center;
+  background: linear-gradient(135deg, #2d5bd6, #7c5cff);
+  color: #fff; font-size: 2.4vmin;
+  box-shadow: inset 0 0 12px #0006;
+}
+.sleeve {
+  position: absolute; inset: 0; z-index: 2;
+  border-radius: 1.2vmin;
+  background:
+    linear-gradient(135deg, #1e2c4d 0%, #16213a 48%, #10192b 100%);
+  box-shadow: 0 26px 70px #0009, inset 0 1px 0 #ffffff14;
+  display: grid; place-items: center;
+  overflow: hidden;
+}
+.sleeve::after {
+  content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 1.1vmin;
+  background: linear-gradient(90deg, #00000055, #ffffff10);
+}
+.sleeve-note { font-size: 9vmin; color: #ffffff22; }
+
+/* 右侧信息 */
+.immerse-info {
+  min-width: 0; flex: 1 1 auto; max-width: 62vmin;
+  display: flex; flex-direction: column; gap: 2.2vmin;
+}
+.immerse-title {
+  font-size: clamp(20px, 3.6vmin, 44px); font-weight: 700; line-height: 1.25;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.immerse-sub { color: var(--muted); font-size: clamp(12px, 1.7vmin, 18px); }
+.immerse-times { display: flex; justify-content: space-between; color: var(--muted); font-size: clamp(11px, 1.5vmin, 16px); margin-top: -1.2vmin; }
+.immerse-controls { display: flex; align-items: center; gap: 3vmin; }
+.immerse-controls .btn.round { width: 8.5vmin; height: 8.5vmin; font-size: 3vmin; }
+.immerse-controls .btn.round.sm { width: 6.4vmin; height: 6.4vmin; font-size: 2.4vmin; }
+
+/* 竖屏时改成上下排 */
+@media (orientation: portrait) {
+  .immerse-stage { flex-direction: column; gap: 3vmin; }
+  .sleeve-wrap { width: 56vmin; height: 56vmin; margin-right: 0; }
+  .immerse.in .vinyl-pos { transform: translateX(42%) scale(1); }
+  .immerse-info { max-width: 82vmin; width: 100%; text-align: center; }
+  .immerse-controls { justify-content: center; }
+}
+
 /* ---------- 新版本提示 ---------- */
 .update-bar {
   position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%);
