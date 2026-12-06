@@ -76,7 +76,7 @@ const S = {
 };
 
 /* ------------------------------------------------------------------ 启动 */
-const VERSION = 'v0.5.1';
+const VERSION = 'v0.5.2';
 boot();
 
 async function boot() {
@@ -90,7 +90,7 @@ async function boot() {
   // 放在 APK 里时这几行能在 logcat 里看到，方便排查权限/安全上下文问题
   console.log(
     `启动：secure=${window.isSecureContext} media=${!!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)} ` +
-      `origin=${location.origin} ver=${VERSION}`
+      `origin=${location.origin} ver=${VERSION} loc=${location.href}`
   );
 
   restorePrefs();
@@ -517,6 +517,9 @@ function onControl(msg) {
     case 'call-end':
       toast('对方挂断了', 2200);
       endCall(false);
+      break;
+    case 'cam':
+      if (S.callMode === 'active' || S.callMode === 'calling') showVideoOff(!msg.on);
       break;
     case 'bye':
       toast('对方离开了');
@@ -1671,6 +1674,7 @@ async function acceptCall() {
     if (S.camOn) S.videoSender = addTrackToPeer(stream.getVideoTracks()[0], stream, true);
     S.callMode = 'active';
     S.peer.sendJson({ t: 'call-accept' });
+    if (S.camOn) S.peer.sendJson({ t: 'cam', on: true });
     await S.peer.renegotiate();
     showLocalPreview();
     attachRemoteMedia();
@@ -1694,9 +1698,10 @@ function rejectCall() {
 function onCallAccept() {
   clearTimeout(startCallAsCaller._t);
   S.callMode = 'active';
-  attachRemoteAudio();
+  attachRemoteMedia();
   applyDuckForCall();
   updateCallUI();
+  if (S.peer && S.camOn) S.peer.sendJson({ t: 'cam', on: true });
   toast('对方已接听');
 }
 
@@ -1764,6 +1769,8 @@ function showVideoOverlay(on) {
 
 function hideVideoOverlay() {
   showVideoOverlay(false);
+  setMiniVideo(false);
+  showVideoOff(false);
   const lv = $('#localVideo');
   if (lv) lv.srcObject = null;
   const rv = $('#remoteVideo');
@@ -1797,7 +1804,25 @@ function toggleCamera() {
   track.enabled = S.camOn;
   const lv = $('#localVideo');
   if (lv) lv.style.opacity = S.camOn ? '1' : '0.25';
+  // 明确告诉对方，比靠“帧停了”去猜可靠
+  if (S.peer && S.peer.isOpen) S.peer.sendJson({ t: 'cam', on: S.camOn });
   updateCallUI();
+}
+
+/** 对方的摄像头状态 */
+function showVideoOff(off) {
+  const hint = $('#videoOffHint');
+  if (!hint) return;
+  hint.hidden = !off;
+}
+
+/** 视频缩成小窗：只占右下角，其余界面照常用 */
+function setMiniVideo(on) {
+  const el = $('#videoOverlay');
+  if (!el) return;
+  el.classList.toggle('mini', !!on);
+  const restore = $('#btnRestoreVideo');
+  if (restore) restore.hidden = !on;
 }
 
 function toggleMute() {
@@ -2041,6 +2066,12 @@ function bindUI() {
   $('#btnCamToggle').addEventListener('click', toggleCamera);
   $('#btnVideoMute').addEventListener('click', toggleMute);
   $('#btnVideoHangup').addEventListener('click', () => endCall(true));
+  $('#btnMiniVideo').addEventListener('click', () => setMiniVideo(true));
+  $('#btnRestoreVideo').addEventListener('click', () => setMiniVideo(false));
+  $('#remoteVideo').addEventListener('click', () => {
+    const el = $('#videoOverlay');
+    if (el && el.classList.contains('mini')) setMiniVideo(false);
+  });
   $('#btnDiagClose').addEventListener('click', () => ($('#diag').hidden = true));
   $('#btnResync').addEventListener('click', resync);
 
