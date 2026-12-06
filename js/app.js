@@ -1,9 +1,9 @@
-import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js';
-import { Peer } from './peer.js';
-import { MqttLink } from './signaling.js';
-import * as store from './store.js';
-import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js';
-import { sendFile, parseFrame } from './transfer.js';
+import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js?v=v0.5.5';
+import { Peer } from './peer.js?v=v0.5.5';
+import { MqttLink } from './signaling.js?v=v0.5.5';
+import * as store from './store.js?v=v0.5.5';
+import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js?v=v0.5.5';
+import { sendFile, parseFrame } from './transfer.js?v=v0.5.5';
 
 /* ------------------------------------------------------------------ 状态 */
 const S = {
@@ -54,6 +54,7 @@ const S = {
   muted: false,
   camOn: false,
   facing: 'user',   // user=前置 environment=后置
+  flipping: false,  // 正在切换摄像头
   pendingVideo: false,  // 对方邀请的是不是视频通话
   callStream: null,
   callSender: null,
@@ -77,7 +78,7 @@ const S = {
 };
 
 /* ------------------------------------------------------------------ 启动 */
-const VERSION = 'v0.5.3';
+const VERSION = 'v0.5.5';
 boot();
 
 async function boot() {
@@ -1762,7 +1763,6 @@ function showLocalPreview() {
   const track = S.callStream && S.callStream.getVideoTracks()[0];
   el.srcObject = track ? new MediaStream([track]) : null;
   if (track) el.play().catch(() => {});
-  updateLocalMirror();
 }
 
 function showVideoOverlay(on) {
@@ -1801,41 +1801,46 @@ function attachRemoteMedia() {
   }
 }
 
-/** 前 / 后摄像头切换。已有轨道用 applyConstraints，不行就换一条轨再 replaceTrack */
+/** 前后置摄像头切换：重新取一路流，用 replaceTrack 换上去，不重新协商 */
 async function flipCamera() {
   const track = S.callStream && S.callStream.getVideoTracks()[0];
   if (!track) return toast('这次通话没有开摄像头');
-  const next = S.facing === 'environment' ? 'user' : 'environment';
+  if (S.flipping) return;
+  S.flipping = true;
+  const target = S.facing === 'user' ? 'environment' : 'user';
   try {
-    await track.applyConstraints({ facingMode: next });
-    S.facing = next;
-  } catch (err) {
-    try {
-      const fresh = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: next, width: { ideal: 1280 }, height: { ideal: 720 } },
-        audio: false,
-      });
-      const freshTrack = fresh.getVideoTracks()[0];
-      if (freshTrack && S.videoSender) await S.videoSender.replaceTrack(freshTrack);
-      track.stop();
-      if (S.callStream) S.callStream.removeTrack(track);
-      if (freshTrack && S.callStream) S.callStream.addTrack(freshTrack);
-      S.facing = next;
-      freshTrack.enabled = S.camOn;
-    } catch (err2) {
-      toast('这台设备可能只有一颗摄像头', 3000);
+    const fresh = await navigator.mediaDevices.getUserMedia({
+      video: {
+        facingMode: { ideal: target },
+        width: { ideal: 1280 },
+        height: { ideal: 720 },
+      },
+      audio: false,
+    });
+    const freshTrack = fresh.getVideoTracks()[0];
+    const oldId = (track.getSettings() || {}).deviceId;
+    const newId = freshTrack ? (freshTrack.getSettings() || {}).deviceId : '';
+    // 取到的是同一颗摄像头，说明这台设备没有另一颗
+    if (!freshTrack || (oldId && newId && oldId === newId)) {
+      fresh.getTracks().forEach((t) => t.stop());
+      toast('这台设备只有一颗摄像头', 2500);
       return;
     }
+    if (S.videoSender) await S.videoSender.replaceTrack(freshTrack);
+    freshTrack.enabled = S.camOn;
+    track.stop();
+    if (S.callStream) {
+      S.callStream.removeTrack(track);
+      S.callStream.addTrack(freshTrack);
+    }
+    S.facing = target;
+    showLocalPreview();
+    toast(target === 'user' ? '已切到前置摄像头' : '已切到后置摄像头', 1600);
+  } catch (err) {
+    toast('切换摄像头失败：' + (err && err.name ? err.name : err), 3000);
+  } finally {
+    S.flipping = false;
   }
-  updateLocalMirror();
-  showLocalPreview();
-  toast(S.facing === 'user' ? '前置摄像头' : '后置摄像头', 1500);
-}
-
-/** 前置镜像，后置不镜像 */
-function updateLocalMirror() {
-  const lv = $('#localVideo');
-  if (lv) lv.classList.toggle('back', S.facing === 'environment');
 }
 
 function toggleCamera() {
