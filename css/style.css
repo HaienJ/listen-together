@@ -238,6 +238,7 @@ dialog.sheet::backdrop { background: #0008; backdrop-filter: blur(3px); }
 }
 .sheet-row .field { flex: 1; min-width: 0; }
 .sheet-row span:last-child { color: var(--text); }
+.sheet-row input[type="checkbox"] { width: 18px; height: 18px; accent-color: #4f8cff; }
 .sheet-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
 
 /* ---------- 来电提醒 ---------- */
