@@ -20,11 +20,14 @@
 
 html, body {
   margin: 0;
-  height: 100%;
+  min-height: 100%;
+  overflow-x: hidden;
   background:
     radial-gradient(1200px 600px at 10% -10%, #17284a 0%, transparent 60%),
     radial-gradient(900px 500px at 100% 0%, #241a44 0%, transparent 55%),
     var(--bg);
+  /* 渐变锚在视口上：手机上页面很长，不加这句光晕会跟着滚走、下半屏变成死板底色 */
+  background-attachment: fixed;
   color: var(--text);
   font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
         "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
@@ -35,8 +38,13 @@ html, body {
 
 /* ---------- 顶栏 ---------- */
 .topbar {
-  display: flex; align-items: center; gap: 14px;
-  padding: 12px 18px;
+  display: flex; align-items: center; gap: 10px 12px;
+  flex-wrap: wrap;
+  /* 给刘海 / 状态栏留出安全区，否则按钮被压在图标底下点不到 */
+  padding: calc(10px + env(safe-area-inset-top, 0px))
+           calc(14px + env(safe-area-inset-right, 0px))
+           10px
+           calc(14px + env(safe-area-inset-left, 0px));
   border-bottom: 1px solid var(--line);
   background: #0d1524cc;
   backdrop-filter: blur(10px);
@@ -50,7 +58,12 @@ html, body {
   font-size: 15px;
 }
 .brand-name { font-size: 15px; }
-.join { display: flex; gap: 8px; align-items: center; flex: 1; }
+.join {
+  display: flex; gap: 8px; align-items: center; flex: 1;
+  min-width: 0;
+  flex-wrap: wrap;   /* 按钮多了要能换行，否则会被挤到屏幕外点不到 */
+}
+.join .btn { flex: 0 0 auto; }
 .status {
   display: flex; align-items: center; gap: 8px;
   color: var(--muted); font-size: 12.5px; white-space: nowrap;
@@ -113,7 +126,7 @@ html, body {
     "lib player side"
     "lib queue  side";
   gap: 14px;
-  padding: 14px 18px 22px;
+  padding: 14px 18px calc(22px + env(safe-area-inset-bottom, 0px));
   height: calc(100vh - 57px);
 }
 .panel.lib { grid-area: lib; }
@@ -126,6 +139,7 @@ html, body {
   border-radius: var(--radius);
   padding: 14px;
   min-height: 0;
+  min-width: 0;
   display: flex; flex-direction: column;
   overflow: hidden;
 }
@@ -458,7 +472,7 @@ dialog.sheet::backdrop { background: #0008; backdrop-filter: blur(3px); }
 /* ---------- 移动端 ---------- */
 @media (max-width: 1080px) {
   .layout {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     grid-template-rows: none;
     grid-template-areas: "player" "queue" "lib" "side";
     height: auto;
