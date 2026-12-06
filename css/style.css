@@ -212,11 +212,30 @@ html, body {
 .diag {
   position: fixed; right: 14px; bottom: 56px; z-index: 30;
   width: 340px; max-width: calc(100vw - 28px);
+  max-height: calc(100vh - 78px);
+  display: flex;
+  flex-direction: column;
   background: #0e1726; border: 1px solid var(--line); border-radius: 12px;
   box-shadow: 0 20px 50px #0008;
+  overflow: hidden;
 }
-.diag-head { display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; border-bottom: 1px solid var(--line); }
-.diag pre { margin: 0; padding: 12px; font-size: 12px; color: #a9bad6; white-space: pre-wrap; }
+.diag-head {
+  flex: 0 0 auto;
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; flex-wrap: wrap;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+  background: #0e1726;
+}
+.diag-head span { display: flex; gap: 6px; flex-wrap: wrap; }
+.diag pre {
+  margin: 0; padding: 12px;
+  font-size: 12px; color: #a9bad6;
+  white-space: pre-wrap;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
 
 /* ---------- 设置面板 ---------- */
 dialog.sheet {
