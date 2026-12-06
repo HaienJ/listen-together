@@ -5,12 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>一起听</title>
 <meta name="theme-color" content="#0b1220" />
-<meta name="app-version" content="v0.5.3" />
+<meta name="app-version" content="v0.5.5" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <meta name="apple-mobile-web-app-title" content="一起听" />
 <link rel="manifest" href="./manifest.webmanifest" />
-<link rel="stylesheet" href="./css/style.css?v=v0.5.3" />
+<link rel="stylesheet" href="./css/style.css?v=v0.5.5" />
 </head>
 <body>
 
@@ -146,7 +146,7 @@
   <button id="btnRestoreVideo" class="mini-restore" hidden title="放大">⤢</button>
   <div class="video-controls">
     <button id="btnCamToggle" class="btn ghost small">关摄像头</button>
-    <button id="btnFlipCam" class="btn ghost small">翻转</button>
+    <button id="btnFlipCam" class="btn ghost small" title="切换前后摄像头">翻转</button>
     <button id="btnVideoMute" class="btn ghost small">静音</button>
     <button id="btnMiniVideo" class="btn ghost small">缩小</button>
     <button id="btnVideoHangup" class="btn primary small">挂断</button>
@@ -193,6 +193,14 @@
 <audio id="remoteAudio" autoplay playsinline hidden></audio>
 
 <script src="./vendor/mqtt.min.js"></script>
-<script type="module" src="./js/app.js?v=v0.5.3"></script>
+<script src="./vendor/mqtt.min.js"></script>
+<script type="module">
+  // 每次加载都带时间戳：GitHub Pages 会缓存 10 分钟，用固定路径的话
+  // 点“刷新”可能还是旧脚本。代价是每次多下载约 70KB，换来刷新必定生效。
+  const boot = document.createElement('script');
+  boot.type = 'module';
+  boot.src = './js/app.js?t=' + Date.now();
+  document.body.appendChild(boot);
+</script>
 </body>
 </html>
