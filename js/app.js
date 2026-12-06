@@ -40,14 +40,15 @@ const S = {
   pingTimer: null,
   pathInfo: { pair: 'unknown', local: '—', remote: '—' },
   applying: false,
-  bias: 0,          // 校准偏置（毫秒）：发现目标一直偏，就悄悄挪时间基准，不动播放器
   errHistory: [],
   realigns: 0,
   lastSeekAt: 0,
+  anchorTimer: null,
+  lastAnchorAt: 0,
 };
 
 /* ------------------------------------------------------------------ 启动 */
-const VERSION = 'v0.2.0';
+const VERSION = 'v0.2.1';
 boot();
 
 async function boot() {
@@ -106,7 +107,7 @@ function updateHints() {
 }
 
 function nowAuth() {
-  return S.isHost ? performance.now() : performance.now() + S.offset + S.bias;
+  return S.isHost ? performance.now() : performance.now() + S.offset;
 }
 
 function savePrefs() {
@@ -148,7 +149,6 @@ async function connect() {
   teardownPeer();
   S.samples = [];
   S.offset = 0;
-  S.bias = 0;
   S.authState = null;
   S.pendingState = null;
   setStatus('connecting', '正在连接信令…');
@@ -158,7 +158,10 @@ async function connect() {
     const link = new MqttLink({ room, pin, id: S.id });
     link.addEventListener('signal', (e) => onSignal(e.detail));
     link.addEventListener('close', () => {
-      if (!S.stopped && S.peer) setStatus('reconnecting', '信令断开，重连中…');
+      // 信令只是“撮合人”，连上之后断了不影响听歌，只有真的断线时才需要它
+      if (!S.stopped && S.peer && !S.peer.isOpen) {
+        setStatus('reconnecting', '信令断开，重连中…');
+      }
     });
     await link.connect();
     S.mqtt = link;
@@ -199,6 +202,7 @@ function disconnect() {
   $('#btnConnect').hidden = false;
   $('#btnDisconnect').hidden = true;
   stopPing();
+  stopAnchorLoop();
 }
 
 function teardownPeer() {
@@ -285,6 +289,7 @@ function bindPeer(peer) {
     sendHistory();
     updateHints();
     startPing(); // 两边都测，这样发起方也能看到 RTT
+    startAnchorLoop();
   });
   peer.addEventListener('close', () => {
     if (peer !== S.peer || S.stopped) return;
@@ -379,6 +384,9 @@ function onControl(msg) {
       break;
     case 'state':
       onState(msg.state);
+      break;
+    case 'anchor':
+      onAnchor(msg);
       break;
     case 'ask-play':
       if (S.isHost) hostPlay(msg.hash, msg.pos || 0);
@@ -573,14 +581,49 @@ function onState(st) {
   applyState(st);
 }
 
+/**
+ * 发起方每 2 秒报一次“我现在真的播到第几秒”。
+ * 加入方照着这个走——这样两边对齐的是手机实际听到的声音，
+ * 而不是那条“理想时间线”。手机起步慢半秒，两边就一起慢半秒，不会错开。
+ */
+function onAnchor(m) {
+  if (S.isHost || !m || !m.hash) return;
+  if (S.applying) return; // 正在起播，先让它跑完
+  if (m.hash !== S.currentHash) {
+    // 对方换歌了，走正常的加载流程
+    onState({ hash: m.hash, pos: m.pos, t0: m.t0, playing: true, startAt: 0 });
+    return;
+  }
+  S.authState = { hash: m.hash, pos: m.pos, t0: m.t0, playing: !!m.playing, rate: 1 };
+  S.lastAnchorAt = Date.now();
+}
+
+function startAnchorLoop() {
+  stopAnchorLoop();
+  S.anchorTimer = setInterval(() => {
+    if (!S.isHost || !S.peer || !S.peer.isOpen) return;
+    if (!S.currentHash || S.audio.paused) return;
+    S.peer.sendJson({
+      t: 'anchor',
+      hash: S.currentHash,
+      pos: S.audio.currentTime || 0,
+      t0: performance.now(),
+      playing: true,
+    });
+  }, 2000);
+}
+
+function stopAnchorLoop() {
+  if (S.anchorTimer) clearInterval(S.anchorTimer);
+  S.anchorTimer = null;
+}
+
 async function applyState(st) {
   if (!st || !st.hash) return;
   if (!S.isHost && S.samples.length === 0) {
     S.pendingState = st;
     return;
   }
-  if (st.hash !== S.currentHash) S.bias = 0; // 换歌，之前的校准作废
-
   // 从这里开始到真正起播，校正逻辑一律让路，避免它把刚设好的位置又拽回去
   S.applying = true;
   const ok = await ensureTrack(st.hash);
@@ -783,6 +826,10 @@ function syncStep() {
   if (!S.currentHash) return;
   if (S.applying) return;
 
+  // 发起方就是基准：它放成什么样，全世界就以什么样为准，不需要校正自己。
+  // 以前让它去追“名义时间线”，结果它起步慢半秒就永远慢半秒，还把对方带偏。
+  if (S.isHost) return;
+
   const target = targetPos(st, nowAuth()) + S.userOffset / 1000;
   S.lastTarget = target;
 
@@ -801,22 +848,22 @@ function syncStep() {
   S.errHistory.push(Math.round(diffMs));
   if (S.errHistory.length > 8) S.errHistory.shift();
 
-  // ① 差得太多（比如拖了进度条没走 applyState）：必须真跳一次
-  if (Math.abs(diffMs) > 1500) {
-    if (Date.now() - S.lastSeekAt > 800) {
+  // ① 差得多：直接对齐（暂停→改位置→继续，iOS 上只有这个可靠）
+  if (Math.abs(diffMs) > 400) {
+    if (Date.now() - S.lastSeekAt > 1500) {
       S.lastSeekAt = Date.now();
       S.realigns += 1;
-      S.bias = 0;
       hardSeek(target);
     }
     return;
   }
 
-  // ② 几百毫秒的偏差：不动播放器，改“时间基准”。
-  //    听感上完全无感，而且能慢慢收敛，不会像变速那样发颤。
-  if (Math.abs(diffMs) > 250) {
-    const step = Math.max(-300, Math.min(300, diffMs * 0.5));
-    S.bias = Math.max(-4000, Math.min(4000, S.bias + step));
+  // ② 差得不多：轻微变速把它慢慢拉回来（±4%，听感接近无感）
+  if (Math.abs(diffMs) > 100) {
+    const rate = Math.max(0.96, Math.min(1.04, 1 - diffMs * 0.0008));
+    if (Math.abs(S.audio.playbackRate - rate) > 0.002) S.audio.playbackRate = rate;
+  } else if (S.audio.playbackRate !== 1) {
+    S.audio.playbackRate = 1;
   }
 }
 
@@ -1106,8 +1153,14 @@ function updateDiag() {
     `目标位置    ${Number.isFinite(S.lastTarget) ? S.lastTarget.toFixed(2) + 's' : '—'}`,
     `时钟偏移    ${S.isHost ? '0（基准）' : S.offset.toFixed(1) + ' ms'}`,
     `对时样本    ${S.samples.length} 个，最小 RTT ${rtts.length ? Math.min(...rtts) + ' ms' : '—'}`,
-    `当前误差    ${Math.round(S.lastDiff)} ms`,
-    `校准偏置    ${Math.round(S.bias)} ms（越大说明对时越不准）`,
+    `当前误差    ${S.isHost ? '—（发起方不校正自己）' : Math.round(S.lastDiff) + ' ms'}`,
+    `锚点        ${
+      S.isHost
+        ? '每 2 秒向对方播报真实进度'
+        : S.lastAnchorAt
+          ? ((Date.now() - S.lastAnchorAt) / 1000).toFixed(1) + ' 秒前收到'
+          : '还没收到'
+    }`,
     `误差历史    ${S.errHistory.slice(-6).join(' / ') || '—'}`,
     `硬对齐次数  ${S.realigns}`,
     `播放速度    ${S.audio.playbackRate.toFixed(3)}`,
