@@ -39,10 +39,11 @@ const S = {
   lastHelloAt: 0,
   pingTimer: null,
   pathInfo: { pair: 'unknown', local: '—', remote: '—' },
+  applying: false,
 };
 
 /* ------------------------------------------------------------------ 启动 */
-const VERSION = 'v0.1.4';
+const VERSION = 'v0.1.5';
 boot();
 
 async function boot() {
@@ -594,20 +595,28 @@ async function applyState(st) {
   }
 
   const now = nowAuth();
-  const startAt = Number(st.startAt) || now;
+  // 关键：如果为了加载文件错过了预定的起播时刻，不能拿“过去的位置”开播，
+  // 否则会永久落后一个加载耗时（上一版就是这样，导致一直卡在 1.06 倍速追不上）。
+  let startAt = Number(st.startAt) || 0;
+  if (!startAt || startAt < now + 50) startAt = now + 300;
+
   const delay = Math.max(0, startAt - now);
   const posAtStart = (st.pos || 0) + (startAt - st.t0) / 1000;
   const target = Math.max(0, posAtStart + S.userOffset / 1000);
 
   clearTimeout(applyState._timer);
+  S.applying = true; // 起播前不要让漂移校正抢先动手
   applyState._timer = setTimeout(async () => {
     try {
       S.audio.currentTime = target;
       S.audio.playbackRate = 1;
       await S.audio.play();
+      S.lastDiff = 0;
       uiPlaying(true);
     } catch {
       showTapGate(target);
+    } finally {
+      S.applying = false;
     }
   }, delay);
 }
@@ -734,6 +743,7 @@ function tick() {
 
   const st = S.authState;
   if (!st || !st.playing) return;
+  if (S.applying) return;
   if (!S.currentHash || S.audio.paused) return;
 
   const target = targetPos(st, nowAuth()) + S.userOffset / 1000;
