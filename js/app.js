@@ -43,7 +43,7 @@ const S = {
 };
 
 /* ------------------------------------------------------------------ 启动 */
-const VERSION = 'v0.1.5';
+const VERSION = 'v0.1.6';
 boot();
 
 async function boot() {
@@ -384,6 +384,9 @@ function onControl(msg) {
     case 'ask-seek':
       if (S.isHost) hostSeek(msg.pos || 0);
       break;
+    case 'ask-sync':
+      if (S.isHost) hostSeek(S.audio.currentTime || 0);
+      break;
     case 'no-track':
       toast('对方那边没有这首歌');
       break;
@@ -619,6 +622,10 @@ async function applyState(st) {
       S.applying = false;
     }
   }, delay);
+
+  // 兜底：万一 play() 一直不返回，别让 applying 卡死导致校正停摆
+  clearTimeout(applyState._guard);
+  applyState._guard = setTimeout(() => (S.applying = false), delay + 6000);
 }
 
 function hostIssue(st) {
@@ -729,6 +736,19 @@ async function togglePlayback() {
   }
 }
 
+/** 手动重新对齐：让发起方按当前进度重新广播一次状态 */
+function resync() {
+  if (!S.peer || !S.peer.isOpen) return toast('还没连上对方');
+  if (!S.currentHash) return toast('先选一首歌');
+  if (S.isHost) {
+    hostSeek(S.audio.currentTime || 0);
+  } else {
+    S.peer.sendJson({ t: 'ask-sync' });
+    S.peer.sendJson({ t: 'ping', t0: performance.now() });
+  }
+  toast('已请求重新对齐');
+}
+
 function tick() {
   updateTimes();
   updateDiag();
@@ -743,10 +763,22 @@ function tick() {
 
   const st = S.authState;
   if (!st || !st.playing) return;
+  if (!S.currentHash) return;
   if (S.applying) return;
-  if (!S.currentHash || S.audio.paused) return;
 
   const target = targetPos(st, nowAuth()) + S.userOffset / 1000;
+  S.lastTarget = target;
+
+  // 系统（尤其 iOS）可能把音频悄悄挂起，界面还显示在放。
+  // 这里发现“应该在放、但实际停了”就主动拉回来，最多每 3 秒拉一次。
+  if (S.audio.paused) {
+    if (Date.now() - (tick._resumeAt || 0) > 3000) {
+      tick._resumeAt = Date.now();
+      S.audio.play().catch(() => {});
+    }
+    return;
+  }
+
   const diffMs = (S.audio.currentTime - target) * 1000;
   S.lastDiff = diffMs;
   const act = driftAction(diffMs);
@@ -849,6 +881,7 @@ function bindUI() {
     el.hidden = !el.hidden;
   });
   $('#btnDiagClose').addEventListener('click', () => ($('#diag').hidden = true));
+  $('#btnResync').addEventListener('click', resync);
 
   S.audio.addEventListener('loadedmetadata', updateTimes);
   S.audio.addEventListener('play', () => uiPlaying(true));
@@ -1032,7 +1065,10 @@ function updateDiag() {
     `通路        ${S.pathInfo.pair === 'relay' ? '中继（TURN）' : S.pathInfo.pair === 'direct' ? '直连（P2P）' : '—'}`,
     `候选        ${S.pathInfo.local} → ${S.pathInfo.remote}`,
     `RTT         ${rtts.length ? rtts[rtts.length - 1] + ' ms' : '—'}`,
+    `音频        ${S.audio.paused ? '暂停' : '播放中'} · ${(S.audio.currentTime || 0).toFixed(1)}s / 就绪状态 ${S.audio.readyState}`,
+    `目标位置    ${Number.isFinite(S.lastTarget) ? S.lastTarget.toFixed(2) + 's' : '—'}`,
     `时钟偏移    ${S.isHost ? '0（基准）' : S.offset.toFixed(1) + ' ms'}`,
+    `对时样本    ${S.samples.length} 个，最小 RTT ${rtts.length ? Math.min(...rtts) + ' ms' : '—'}`,
     `当前误差    ${Math.round(S.lastDiff)} ms`,
     `播放速度    ${S.audio.playbackRate.toFixed(3)}`,
     `本地曲库    ${S.tracks.size} 首`,
