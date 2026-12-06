@@ -5,11 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>一起听</title>
 <meta name="theme-color" content="#0b1220" />
+<meta name="app-version" content="v0.3.7" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <meta name="apple-mobile-web-app-title" content="一起听" />
 <link rel="manifest" href="./manifest.webmanifest" />
-<link rel="stylesheet" href="./css/style.css" />
+<link rel="stylesheet" href="./css/style.css?v=v0.3.7" />
 </head>
 <body>
 
@@ -136,6 +137,12 @@
 </aside>
 <button id="btnDiag" class="diag-toggle" title="诊断面板">i</button>
 
+<div id="updateBar" class="update-bar" hidden>
+  <span id="updateText">有新版本</span>
+  <button id="btnReload" class="btn primary small">刷新</button>
+  <button id="btnUpdateClose" class="btn ghost small">×</button>
+</div>
+
 <div id="toast" class="toast" hidden></div>
 <div id="tapGate" class="tap-gate" hidden><button id="btnTapPlay" class="btn primary big">点我继续播放</button></div>
 
@@ -143,6 +150,6 @@
 <audio id="remoteAudio" autoplay playsinline hidden></audio>
 
 <script src="./vendor/mqtt.min.js"></script>
-<script type="module" src="./js/app.js"></script>
+<script type="module" src="./js/app.js?v=v0.3.7"></script>
 </body>
 </html>
