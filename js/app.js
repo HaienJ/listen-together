@@ -73,7 +73,7 @@ const S = {
 };
 
 /* ------------------------------------------------------------------ 启动 */
-const VERSION = 'v0.3.7';
+const VERSION = 'v0.3.8';
 boot();
 
 async function boot() {
