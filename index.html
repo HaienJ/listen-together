@@ -35,8 +35,20 @@
     </div>
     <div id="trackList" class="list"></div>
 
-    <div class="panel-head sub"><h2>对方的歌</h2><span id="peerHint" class="hint"></span></div>
+    <div class="panel-head sub">
+      <h2>对方的歌</h2>
+      <span class="head-actions">
+        <span id="peerHint" class="hint"></span>
+        <button id="btnFetchAll" class="btn small">全部下载</button>
+      </span>
+    </div>
     <div id="peerList" class="list"></div>
+
+    <div class="panel-head sub">
+      <h2>播放列表</h2>
+      <span id="queueHint" class="hint"></span>
+    </div>
+    <div id="queueList" class="list queue"></div>
   </section>
 
   <section class="panel player">
@@ -52,7 +64,10 @@
     <div class="times"><span id="curTime">0:00</span><span id="durTime">0:00</span></div>
 
     <div class="controls">
+      <button id="btnPrev" class="btn round sm" title="上一首">⏮</button>
       <button id="btnToggle" class="btn round" title="播放 / 暂停">▶</button>
+      <button id="btnNext" class="btn round sm" title="下一首">⏭</button>
+      <button id="btnMode" class="btn small" title="切换播放模式">顺序</button>
       <div class="offset">
         <span class="label">个人延迟补偿</span>
         <input id="offset" type="range" min="-500" max="500" step="10" value="0" />
@@ -76,6 +91,14 @@
   </section>
 
 </main>
+
+<div id="callBanner" class="call-banner" hidden>
+  <span id="callBannerText">对方邀请你语音通话</span>
+  <span class="call-banner-actions">
+    <button id="btnCallAccept" class="btn primary small">接听</button>
+    <button id="btnCallReject" class="btn ghost small">拒绝</button>
+  </span>
+</div>
 
 <aside id="diag" class="diag" hidden>
   <div class="diag-head"><b>诊断</b><span><button id="btnCorrect" class="btn ghost small">校正:关</button> <button id="btnResync" class="btn ghost small">重新对齐</button> <button id="btnDiagClose" class="btn ghost small">收起</button></span></div>
