@@ -52,8 +52,11 @@ const S = {
 
   callMode: 'idle',     // idle | calling | ringing | active
   muted: false,
+  camOn: false,
+  pendingVideo: false,  // 对方邀请的是不是视频通话
   callStream: null,
   callSender: null,
+  videoSender: null,
   name: '',
   peerName: '',
   duckEnabled: true,
@@ -73,7 +76,7 @@ const S = {
 };
 
 /* ------------------------------------------------------------------ 启动 */
-const VERSION = 'v0.3.8';
+const VERSION = 'v0.5.0';
 boot();
 
 async function boot() {
@@ -368,12 +371,14 @@ function bindPeer(peer) {
   });
   peer.addEventListener('control', (e) => onControl(e.detail));
   peer.addEventListener('binary', (e) => onBinary(e.detail));
-  peer.addEventListener('track', (e) => {
-    // 只有通话中（发起方在呼叫也算）才把对方的声音放出来；
+  peer.addEventListener('track', () => {
+    // 只有通话中（发起方在呼叫也算）才把对方的声音/画面放出来；
     // 响铃中先不播，等用户点「接听」
     if (S.callMode === 'active' || S.callMode === 'calling') {
-      attachRemoteAudio();
-      if (S.callMode === 'active') toast('对方已接入语音', 2200);
+      attachRemoteMedia();
+      if (S.callMode === 'active') {
+        toast(S.peer.remoteStream.getVideoTracks().length ? '对方已打开视频' : '对方已接入语音', 2200);
+      }
     }
   });
 }
@@ -501,7 +506,7 @@ function onControl(msg) {
       if (S.isHost) prevTrack();
       break;
     case 'call-invite':
-      onCallInvite();
+      onCallInvite(msg);
       break;
     case 'call-accept':
       onCallAccept();
@@ -1254,6 +1259,54 @@ function exportChat() {
   toast('已导出到下载文件夹');
 }
 
+/* ------------------------------------------------------------------ 沉浸模式 */
+function openImmerse() {
+  const el = $('#immerse');
+  if (!el) return;
+  el.classList.remove('in');
+  el.hidden = false;
+  syncImmerse();
+  void el.offsetWidth; // 强制回流，否则过渡不会触发，唱片不会滑出来
+  el.classList.add('in');
+  console.log('沉浸模式打开');
+}
+
+function closeImmerse() {
+  const el = $('#immerse');
+  if (!el) return;
+  el.classList.remove('in');
+  setTimeout(() => {
+    el.hidden = true;
+  }, 420);
+}
+
+function syncImmerse() {
+  const el = $('#immerse');
+  if (!el || el.hidden) return;
+  const track = S.tracks.get(S.currentHash);
+  const title = $('#immTitle');
+  const sub = $('#immSub');
+  if (title) title.textContent = track ? track.name : '还没有在放歌';
+  if (sub) {
+    sub.textContent = track
+      ? `${humanSize(track.size)} · ${fmtTime(track.duration || 0)}`
+      : '横过来，像把唱片从封套里抽出来';
+  }
+
+  const dur = S.audio.duration || (track && track.duration) || 0;
+  const cur = S.audio.currentTime || 0;
+  if ($('#immCur')) $('#immCur').textContent = fmtTime(cur);
+  if ($('#immDur')) $('#immDur').textContent = fmtTime(dur);
+  if (dur > 0 && document.activeElement !== $('#immSeek')) {
+    $('#immSeek').value = String(Math.round((cur / dur) * 1000));
+  }
+
+  const playing = !S.audio.paused;
+  if ($('#immToggle')) $('#immToggle').textContent = playing ? '❚❚' : '▶';
+  const vinyl = $('#vinyl');
+  if (vinyl) vinyl.classList.toggle('playing', playing);
+}
+
 /* ------------------------------------------------------------------ 消息提醒 */
 let beepCtx = null;
 let unread = 0;
@@ -1507,13 +1560,15 @@ function micError(err) {
   return (err && err.message) || '开不了麦克风';
 }
 
-async function getMic() {
+async function getMedia(withVideo) {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
     throw new Error('这台设备不支持麦克风（需要 HTTPS）');
   }
   return navigator.mediaDevices.getUserMedia({
     audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-    video: false,
+    video: withVideo
+      ? { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' }
+      : false,
   });
 }
 
@@ -1523,33 +1578,37 @@ function showCallBanner(on) {
 }
 
 function attachRemoteAudio() {
-  const el = $('#remoteAudio');
-  if (!el || !S.peer) return;
-  try {
-    el.srcObject = S.peer.remoteStream;
-    el.play().catch(() => {});
-  } catch {}
+  attachRemoteMedia();
 }
 
 async function toggleCall() {
   if (S.callMode === 'active' || S.callMode === 'calling') return endCall(true);
   if (S.callMode === 'ringing') return; // 响铃中请用横幅上的接听/拒绝
-  await startCallAsCaller();
+  await startCallAsCaller(false);
 }
 
-async function startCallAsCaller() {
+async function toggleVideoCall() {
+  if (S.callMode === 'active' || S.callMode === 'calling') return endCall(true);
+  if (S.callMode === 'ringing') return;
+  await startCallAsCaller(true);
+}
+
+async function startCallAsCaller(video) {
   if (!S.peer || !S.peer.isOpen) return toast('还没连上对方');
   await primeDuck(); // 借这次点击把音量控制建起来（iOS 必须有手势）
   try {
-    const stream = await getMic();
+    const stream = await getMedia(!!video);
     S.callStream = stream;
     S.muted = false;
+    S.camOn = !!(video && stream.getVideoTracks().length);
     S.callSender = S.peer.addAudio(stream.getAudioTracks()[0], stream);
+    if (S.camOn) S.videoSender = S.peer.addVideo(stream.getVideoTracks()[0], stream);
     S.callMode = 'calling';
-    S.peer.sendJson({ t: 'call-invite' });
+    S.peer.sendJson({ t: 'call-invite', video: S.camOn });
     await S.peer.renegotiate();
+    showLocalPreview();
     updateCallUI();
-    toast('正在呼叫对方…', 3000);
+    toast(S.camOn ? '正在呼叫对方（视频）…' : '正在呼叫对方…', 3000);
     clearTimeout(startCallAsCaller._t);
     startCallAsCaller._t = setTimeout(() => {
       if (S.callMode === 'calling') {
@@ -1564,19 +1623,21 @@ async function startCallAsCaller() {
   }
 }
 
-function onCallInvite() {
+function onCallInvite(msg) {
   if (!S.peer) return;
+  const wantVideo = !!(msg && msg.video);
   if (S.callMode === 'active') {
     S.peer.sendJson({ t: 'call-accept' });
     return;
   }
   if (S.callMode === 'ringing') return;
+  S.pendingVideo = wantVideo;
   S.callMode = 'ringing';
   const text = $('#callBannerText');
-  if (text) text.textContent = `${S.peerName || '对方'} 邀请你语音通话`;
+  if (text) text.textContent = `${S.peerName || '对方'} 邀请你${wantVideo ? '视频' : '语音'}通话`;
   showCallBanner(true);
   updateCallUI();
-  toast('对方邀请你语音通话', 4000);
+  toast(`对方邀请你${wantVideo ? '视频' : '语音'}通话`, 4000);
   try {
     navigator.vibrate && navigator.vibrate([120, 80, 120]);
   } catch {}
@@ -1586,15 +1647,19 @@ async function acceptCall() {
   showCallBanner(false);
   if (!S.peer) return;
   await primeDuck();
+  const wantVideo = !!S.pendingVideo;
   try {
-    const stream = await getMic();
+    const stream = await getMedia(wantVideo);
     S.callStream = stream;
     S.muted = false;
+    S.camOn = !!(wantVideo && stream.getVideoTracks().length);
     S.callSender = S.peer.addAudio(stream.getAudioTracks()[0], stream);
+    if (S.camOn) S.videoSender = S.peer.addVideo(stream.getVideoTracks()[0], stream);
     S.callMode = 'active';
     S.peer.sendJson({ t: 'call-accept' });
     await S.peer.renegotiate();
-    attachRemoteAudio();
+    showLocalPreview();
+    attachRemoteMedia();
     applyDuckForCall();
     updateCallUI();
     toast('通话已接通');
@@ -1631,16 +1696,28 @@ function stopMic() {
   try {
     if (S.callStream) S.callStream.getTracks().forEach((t) => t.stop());
   } catch {}
-  if (S.callSender && S.peer) {
-    try {
-      S.callSender.replaceTrack(null);
-    } catch {}
-    S.peer.removeAudio(S.callSender);
+  if (S.peer) {
+    if (S.callSender) {
+      try {
+        S.callSender.replaceTrack(null);
+      } catch {}
+      S.peer.removeAudio(S.callSender);
+    }
+    if (S.videoSender) {
+      try {
+        S.videoSender.replaceTrack(null);
+      } catch {}
+      S.peer.removeAudio(S.videoSender);
+    }
     S.peer.renegotiate().catch(() => {});
   }
   S.callStream = null;
   S.callSender = null;
+  S.videoSender = null;
   S.muted = false;
+  S.camOn = false;
+  S.pendingVideo = false;
+  hideVideoOverlay();
 }
 
 function endCall(notify) {
@@ -1648,10 +1725,64 @@ function endCall(notify) {
   if (notify && S.peer && S.peer.isOpen) S.peer.sendJson({ t: 'call-end' });
   stopMic();
   S.callMode = 'idle';
-  const el = $('#remoteAudio');
-  if (el) el.srcObject = null;
+  const audio = $('#remoteAudio');
+  if (audio) audio.srcObject = null;
+  const video = $('#remoteVideo');
+  if (video) video.srcObject = null;
   showCallBanner(false);
   applyDuckForCall();
+  updateCallUI();
+}
+
+function showLocalPreview() {
+  const el = $('#localVideo');
+  if (!el) return;
+  const track = S.callStream && S.callStream.getVideoTracks()[0];
+  el.srcObject = track ? new MediaStream([track]) : null;
+  if (track) el.play().catch(() => {});
+}
+
+function showVideoOverlay(on) {
+  const el = $('#videoOverlay');
+  if (!el) return;
+  el.hidden = !on;
+}
+
+function hideVideoOverlay() {
+  showVideoOverlay(false);
+  const lv = $('#localVideo');
+  if (lv) lv.srcObject = null;
+  const rv = $('#remoteVideo');
+  if (rv) rv.srcObject = null;
+}
+
+/** 对方的音视频到达后：有视频就放到大画面，只有声音就走 audio 元素 */
+function attachRemoteMedia() {
+  if (!S.peer) return;
+  const stream = S.peer.remoteStream;
+  const hasVideo = stream.getVideoTracks().length > 0;
+  const audioEl = $('#remoteAudio');
+  const videoEl = $('#remoteVideo');
+  if (hasVideo && videoEl) {
+    if (audioEl) audioEl.srcObject = null; // 避免同一个声音播两遍
+    videoEl.srcObject = stream;
+    videoEl.play().catch(() => {});
+    showVideoOverlay(true);
+  } else if (audioEl) {
+    if (videoEl) videoEl.srcObject = null;
+    audioEl.srcObject = stream;
+    audioEl.play().catch(() => {});
+    showVideoOverlay(false);
+  }
+}
+
+function toggleCamera() {
+  const track = S.callStream && S.callStream.getVideoTracks()[0];
+  if (!track) return toast('这次通话没有开摄像头');
+  S.camOn = !S.camOn;
+  track.enabled = S.camOn;
+  const lv = $('#localVideo');
+  if (lv) lv.style.opacity = S.camOn ? '1' : '0.25';
   updateCallUI();
 }
 
@@ -1666,10 +1797,13 @@ function toggleMute() {
 function updateCallUI() {
   const btn = $('#btnCall');
   const mute = $('#btnMute');
+  const video = $('#btnVideo');
   if (!btn) return;
   const connected = !!(S.peer && S.peer.isOpen);
+  const inCall = S.callMode !== 'idle';
   btn.hidden = !connected;
-  mute.hidden = !connected || S.callMode !== 'active';
+  if (mute) mute.hidden = !connected || S.callMode !== 'active';
+  if (video) video.hidden = !connected || inCall;
   btn.textContent =
     S.callMode === 'idle' ? '🎤 语音'
     : S.callMode === 'calling' ? '呼叫中…'
@@ -1677,19 +1811,28 @@ function updateCallUI() {
     : '挂断';
   btn.classList.toggle('primary', S.callMode === 'active');
   if (mute) mute.textContent = S.muted ? '取消静音' : '静音';
+  const cam = $('#btnCamToggle');
+  if (cam) cam.textContent = S.camOn ? '关摄像头' : '开摄像头';
+  const vm = $('#btnVideoMute');
+  if (vm) vm.textContent = S.muted ? '取消静音' : '静音';
 }
 
-/** 重连后把麦克风接回去（新的连接对象不认旧音轨） */
+/** 重连后把音视频接回去（新的连接对象不认旧轨道） */
 function reattachCall(peer) {
   if (S.callMode !== 'active' && S.callMode !== 'calling') return;
-  const track = S.callStream && S.callStream.getAudioTracks()[0];
-  if (!track || track.readyState !== 'live') {
+  const audio = S.callStream && S.callStream.getAudioTracks()[0];
+  if (!audio || audio.readyState !== 'live') {
     S.callMode = 'idle';
     updateCallUI();
     return;
   }
-  track.enabled = !S.muted;
-  S.callSender = peer.addAudio(track, S.callStream);
+  audio.enabled = !S.muted;
+  S.callSender = peer.addAudio(audio, S.callStream);
+  const video = S.callStream.getVideoTracks()[0];
+  if (video && video.readyState === 'live') {
+    video.enabled = S.camOn;
+    S.videoSender = peer.addVideo(video, S.callStream);
+  }
   peer.renegotiate().catch(() => {});
 }
 
@@ -1764,6 +1907,28 @@ function bindUI() {
   $('#btnCallAccept').addEventListener('click', acceptCall);
   $('#btnCallReject').addEventListener('click', rejectCall);
   $('#btnSettings').addEventListener('click', openSettings);
+  $('#btnImmerse').addEventListener('click', openImmerse);
+  $('#btnExitImmerse').addEventListener('click', closeImmerse);
+  $('#immPrev').addEventListener('click', () => requestPrev());
+  $('#immNext').addEventListener('click', () => requestNext(false));
+  $('#immToggle').addEventListener('click', togglePlayback);
+  $('#immSeek').addEventListener('change', (e) => {
+    const dur = S.audio.duration || 0;
+    if (!dur) return;
+    const pos = (Number(e.target.value) / 1000) * dur;
+    const connected = S.peer && S.peer.isOpen;
+    if (!connected) {
+      try {
+        S.audio.currentTime = pos;
+      } catch {}
+      return;
+    }
+    if (S.isHost) hostSeek(pos);
+    else S.peer.sendJson({ t: 'ask-seek', pos });
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeImmerse();
+  });
   $('#btnReload').addEventListener('click', () => {
     // 带一个时间参数，绕开 GitHub Pages 的 10 分钟缓存
     location.href = `./?t=${Date.now()}`;
@@ -1857,7 +2022,11 @@ function bindUI() {
     el.hidden = !el.hidden;
   });
   $('#btnCall').addEventListener('click', toggleCall);
+  $('#btnVideo').addEventListener('click', toggleVideoCall);
   $('#btnMute').addEventListener('click', toggleMute);
+  $('#btnCamToggle').addEventListener('click', toggleCamera);
+  $('#btnVideoMute').addEventListener('click', toggleMute);
+  $('#btnVideoHangup').addEventListener('click', () => endCall(true));
   $('#btnDiagClose').addEventListener('click', () => ($('#diag').hidden = true));
   $('#btnResync').addEventListener('click', resync);
 
@@ -1905,9 +2074,11 @@ function bindUI() {
 function uiPlaying(on) {
   $('#cover').classList.toggle('playing', !!on);
   const btn = $('#btnToggle');
-  if (!btn) return;
-  btn.textContent = on ? '❚❚' : '▶';
-  btn.title = on ? '暂停' : '播放';
+  if (btn) {
+    btn.textContent = on ? '❚❚' : '▶';
+    btn.title = on ? '暂停' : '播放';
+  }
+  syncImmerse();
 }
 
 function scrollChat() {
@@ -1971,6 +2142,7 @@ function updateTimes() {
       if (document.activeElement !== $('#seek')) $('#seek').value = String(v);
     }
   }
+  syncImmerse();
 }
 
 function renderChat(msg, scroll = true) {
