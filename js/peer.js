@@ -25,6 +25,7 @@ export class Peer extends EventTarget {
       rtcpMuxPolicy: 'require',
     });
     this.pc = pc;
+    this.remoteStream = new MediaStream();
 
     pc.onicecandidate = (e) => {
       if (!e.candidate) return;
@@ -32,6 +33,14 @@ export class Peer extends EventTarget {
       if (this.dc && this.dc.readyState === 'open') {
         this.sendJson({ t: 'ice', c: e.candidate.toJSON() });
       }
+    };
+
+    // 对方的音轨（语音通话）到这里
+    pc.ontrack = (e) => {
+      try {
+        this.remoteStream.addTrack(e.track);
+      } catch {}
+      this._emit('track', this.remoteStream);
     };
 
     pc.onconnectionstatechange = () => {
@@ -181,6 +190,36 @@ export class Peer extends EventTarget {
 
   get bufferedAmount() {
     return this.dc ? this.dc.bufferedAmount : 0;
+  }
+
+  /** 加一路麦克风。加完要重新协商，通话才会真正建立 */
+  addAudio(track, stream) {
+    try {
+      return this.pc.addTrack(track, stream);
+    } catch {
+      return null;
+    }
+  }
+
+  removeAudio(sender) {
+    try {
+      if (sender) this.pc.removeTrack(sender);
+    } catch {}
+  }
+
+  /**
+   * 重新协商：只有发起方发 offer，加入方只请求一次。
+   * 这样不会两边同时发 offer 打架。
+   */
+  async renegotiate() {
+    if (!this.pc) return;
+    if (this.isHost) {
+      const offer = await this.pc.createOffer();
+      await this.pc.setLocalDescription(offer);
+      this.sendJson({ t: 'sdp', sdp: { type: 'offer', sdp: this.pc.localDescription.sdp } });
+    } else {
+      this.sendJson({ t: 'need-offer' });
+    }
   }
 
   /**

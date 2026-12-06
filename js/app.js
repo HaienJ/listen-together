@@ -43,9 +43,10 @@ const S = {
   errHistory: [],
   realigns: 0,
   lastSeekAt: 0,
+  call: { on: false, muted: false, stream: null, sender: null },
   anchorTimer: null,
   lastAnchorAt: 0,
-  correct: false,   // 自动校正开关：先默认关掉，用来判断卡顿到底是不是校正造成的
+  correct: false,   // 自动校正默认关闭：优先保证声音顺。需要时在诊断面板里点开
   mobile: false,    // 手机/平板上永远不自动跳转，只做轻微变速（iOS 跳转会让声音卡）
   stalls: 0,        // 音频被系统打断的次数
   mediaRate: 1,     // 音频时钟相对真实时间的速度，1.00 正常
@@ -54,7 +55,7 @@ const S = {
 };
 
 /* ------------------------------------------------------------------ 启动 */
-const VERSION = 'v0.2.4';
+const VERSION = 'v0.3.0';
 boot();
 
 async function boot() {
@@ -206,6 +207,7 @@ function disconnect() {
   S.samples = [];
   S.offset = 0;
   S.authState = null;
+  stopCallLocally();
   setStatus('idle', '未连接');
   renderPeer();
   $('#btnConnect').hidden = false;
@@ -299,6 +301,8 @@ function bindPeer(peer) {
     updateHints();
     startPing(); // 两边都测，这样发起方也能看到 RTT
     startAnchorLoop();
+    updateCallUI();
+    reattachCall(peer);
   });
   peer.addEventListener('close', () => {
     if (peer !== S.peer || S.stopped) return;
@@ -310,10 +314,18 @@ function bindPeer(peer) {
   });
   peer.addEventListener('control', (e) => onControl(e.detail));
   peer.addEventListener('binary', (e) => onBinary(e.detail));
+  peer.addEventListener('track', (e) => {
+    const el = $('#remoteAudio');
+    if (!el) return;
+    el.srcObject = e.detail;
+    el.play().catch(() => {});
+    toast('对方已接入语音', 2500);
+  });
 }
 
 function onPeerDown() {
   S.reconnect += 1;
+  stopCallLocally();
   setStatus('reconnecting', `连接断开，正在重连（第 ${S.reconnect} 次）`);
   teardownPeer();
   if (S.reconnect > 6) {
@@ -682,6 +694,9 @@ async function applyState(st) {
       await S.audio.play();
       S.lastDiff = 0;
       uiPlaying(true);
+      // 起播后再补一次对齐：iOS 真正出声比 play() 返回晚几百毫秒，
+      // 不补的话会永久落后一个“起播耗时”。此时刚开播，跳一下听不出来。
+      setTimeout(alignStart, 250);
     } catch {
       showTapGate(target);
     } finally {
@@ -857,6 +872,16 @@ function syncStep() {
   S.errHistory.push(Math.round(diffMs));
   if (S.errHistory.length > 8) S.errHistory.shift();
 
+  // 发起方如果锁屏/切走了，就不再有锚点。这时继续播只会越听越散，
+  // 干脆跟着停，等他回来再一起继续——两台手机时这条特别重要。
+  if (S.lastAnchorAt && Date.now() - S.lastAnchorAt > 8000) {
+    if (!S.audio.paused) {
+      S.audio.pause();
+      toast('对方好像切走了，先停下等你', 4000);
+    }
+    return;
+  }
+
   // 测“音频时钟走得多快”：1.00 正常，明显小于 1 说明声音在打嗝
   const wall = Date.now();
   if (S.lastTickAt && wall - S.lastTickAt > 200) {
@@ -904,9 +929,22 @@ function syncStep() {
   }
 }
 
+/** 起播后补一次对齐，把 iOS 的起播延迟抵掉（刚开播，跳几百毫秒听不出来） */
+function alignStart() {
+  const st = S.authState;
+  if (!st || !st.playing || S.audio.paused) return;
+  const expect = targetPos(st, nowAuth()) + S.userOffset / 1000;
+  const e = (S.audio.currentTime - expect) * 1000;
+  if (Math.abs(e) > 120) {
+    try {
+      S.audio.currentTime = Math.max(0, expect);
+      S.lastDiff = 0;
+    } catch {}
+  }
+}
+
 /** iOS 上播放中直接改 currentTime 有时不生效，先暂停再改再播最可靠 */
-async function hardSeek(pos) {
-  try {
+async function hardSeek(pos) {  try {
     const wasPlaying = !S.audio.paused;
     if (wasPlaying) S.audio.pause();
     S.audio.currentTime = Math.max(0, pos);
@@ -914,6 +952,107 @@ async function hardSeek(pos) {
     S.lastDiff = 0;
     uiPlaying(true);
   } catch {}
+}
+
+/* ------------------------------------------------------------------ 语音通话 */
+async function toggleCall() {
+  if (S.call.on) return endCall();
+  await startCall();
+}
+
+async function startCall() {
+  if (!S.peer || !S.peer.isOpen) return toast('还没连上对方');
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    return toast('这台设备不支持麦克风（需要 HTTPS）');
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      video: false,
+    });
+    const track = stream.getAudioTracks()[0];
+    if (!track) throw new Error('拿不到麦克风轨道');
+
+    S.call.stream = stream;
+    S.call.on = true;
+    S.call.muted = false;
+    S.call.sender = S.peer.addAudio(track, stream);
+    updateCallUI();
+    await S.peer.renegotiate();
+    toast('语音已开，戴耳机会更清楚', 3200);
+  } catch (err) {
+    const name = (err && err.name) || '';
+    const msg =
+      name === 'NotAllowedError' ? '麦克风权限被拒绝，去浏览器设置里允许'
+      : name === 'NotFoundError' ? '没找到麦克风设备'
+      : (err && err.message) || '开不了麦克风';
+    toast(msg, 4000);
+    S.call.on = false;
+    updateCallUI();
+  }
+}
+
+function endCall() {
+  try {
+    S.call.stream && S.call.stream.getTracks().forEach((t) => t.stop());
+  } catch {}
+  if (S.call.sender && S.peer) {
+    try {
+      S.call.sender.replaceTrack(null);
+    } catch {}
+    S.peer.removeAudio(S.call.sender);
+    S.peer.renegotiate().catch(() => {});
+  }
+  S.call = { on: false, muted: false, stream: null, sender: null };
+  const el = $('#remoteAudio');
+  if (el) el.srcObject = null;
+  updateCallUI();
+  toast('通话已结束');
+}
+
+function toggleMute() {
+  const track = S.call.stream && S.call.stream.getAudioTracks()[0];
+  if (!track) return;
+  S.call.muted = !S.call.muted;
+  track.enabled = !S.call.muted;
+  updateCallUI();
+}
+
+function updateCallUI() {
+  const btn = $('#btnCall');
+  const mute = $('#btnMute');
+  if (!btn) return;
+  const connected = !!(S.peer && S.peer.isOpen);
+  btn.hidden = !connected;
+  mute.hidden = !connected || !S.call.on;
+  btn.textContent = S.call.on ? '挂断' : '🎤 语音';
+  btn.classList.toggle('primary', S.call.on);
+  mute.textContent = S.call.muted ? '取消静音' : '静音';
+}
+
+/** 连接断了：关掉麦克风、清掉对端的声音（连接对象都没了，不需要再协商） */
+function stopCallLocally() {
+  try {
+    S.call.stream && S.call.stream.getTracks().forEach((t) => t.stop());
+  } catch {}
+  S.call = { on: false, muted: false, stream: null, sender: null };
+  const el = $('#remoteAudio');
+  if (el) el.srcObject = null;
+  updateCallUI();
+}
+
+/** 重连后把麦克风接回去（新的连接对象不认旧音轨） */
+function reattachCall(peer) {
+  if (!S.call.on || !S.call.stream) return;
+  const track = S.call.stream.getAudioTracks()[0];
+  if (!track || track.readyState !== 'live') {
+    S.call = { on: false, muted: false, stream: null, sender: null };
+    updateCallUI();
+    return;
+  }
+  track.enabled = !S.call.muted;
+  S.call.sender = peer.addAudio(track, S.call.stream);
+  peer.renegotiate().catch(() => {});
 }
 
 /* ------------------------------------------------------------------ 界面 */
@@ -1001,15 +1140,25 @@ function bindUI() {
     const el = $('#diag');
     el.hidden = !el.hidden;
   });
+  $('#btnCall').addEventListener('click', toggleCall);
+  $('#btnMute').addEventListener('click', toggleMute);
   $('#btnDiagClose').addEventListener('click', () => ($('#diag').hidden = true));
   $('#btnResync').addEventListener('click', resync);
 
   S.audio.addEventListener('loadedmetadata', updateTimes);
   S.audio.addEventListener('play', () => uiPlaying(true));
   S.audio.addEventListener('pause', () => uiPlaying(false));
+  // 发起方切到别的 App / 锁屏时，主动发一个暂停，别让对方一个人往下播
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && S.isHost && !S.audio.paused) {
+      hostPause();
+      toast('你切走了，已同步暂停', 3000);
+    }
+  });
   // 记录“音频被系统打断”的次数：如果它一直涨，说明卡顿来自设备/解码，不是同步逻辑
   S.audio.addEventListener('waiting', () => (S.stalls += 1));
   S.audio.addEventListener('stalled', () => (S.stalls += 1));
+  $('#btnCorrect').textContent = S.correct ? '校正:开' : '校正:关';
   $('#btnCorrect').addEventListener('click', () => {
     S.correct = !S.correct;
     $('#btnCorrect').textContent = S.correct ? '校正:开' : '校正:关';
@@ -1199,6 +1348,7 @@ function updateDiag() {
     `目标位置    ${Number.isFinite(S.lastTarget) ? S.lastTarget.toFixed(2) + 's' : '—'}`,
     `时钟偏移    ${S.isHost ? '0（基准）' : S.offset.toFixed(1) + ' ms'}`,
     `对时样本    ${S.samples.length} 个，最小 RTT ${rtts.length ? Math.min(...rtts) + ' ms' : '—'}`,
+    `通话        ${S.call.on ? (S.call.muted ? '进行中（已静音）' : '进行中') : '未开启'}`,
     `当前误差    ${S.isHost ? '—（发起方不校正自己）' : Math.round(S.lastDiff) + ' ms'}`,
     `锚点        ${
       S.isHost
