@@ -218,6 +218,28 @@ html, body {
 .diag-head { display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; border-bottom: 1px solid var(--line); }
 .diag pre { margin: 0; padding: 12px; font-size: 12px; color: #a9bad6; white-space: pre-wrap; }
 
+/* ---------- 设置面板 ---------- */
+dialog.sheet {
+  margin: auto;
+  width: min(420px, calc(100vw - 32px));
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: #0f1828;
+  color: var(--text);
+  padding: 18px;
+  box-shadow: 0 30px 80px #000a;
+}
+dialog.sheet::backdrop { background: #0008; backdrop-filter: blur(3px); }
+.sheet-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; font-size: 15px; }
+.sheet-row {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; padding: 9px 0; font-size: 13px; color: var(--muted);
+  border-bottom: 1px dashed #1d2a42;
+}
+.sheet-row .field { flex: 1; min-width: 0; }
+.sheet-row span:last-child { color: var(--text); }
+.sheet-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+
 /* ---------- 来电提醒 ---------- */
 .call-banner {
   position: fixed; top: 10px; left: 50%; transform: translateX(-50%);
