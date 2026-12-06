@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>一起听</title>
+<meta name="theme-color" content="#0b1220" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="apple-mobile-web-app-title" content="一起听" />
+<link rel="manifest" href="./manifest.webmanifest" />
+<link rel="stylesheet" href="./css/style.css" />
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand"><span class="logo">♪</span><span class="brand-name">一起听</span></div>
+  <div class="join">
+    <input id="roomCode" class="field" placeholder="房间码" autocomplete="off" spellcheck="false" />
+    <input id="pin" class="field field-sm" placeholder="口令" autocomplete="off" spellcheck="false" />
+    <button id="btnConnect" class="btn primary">连接</button>
+    <button id="btnDisconnect" class="btn ghost" hidden>断开</button>
+  </div>
+  <div class="status" id="status"><i class="dot"></i><span id="statusText">未连接</span></div>
+</header>
+
+<main class="layout">
+
+  <section class="panel lib">
+    <div class="panel-head">
+      <h2>我的曲库</h2>
+      <label class="btn small">导入<input id="fileInput" type="file" accept="audio/*" multiple hidden /></label>
+    </div>
+    <div id="trackList" class="list"></div>
+
+    <div class="panel-head sub"><h2>对方的歌</h2><span id="peerHint" class="hint"></span></div>
+    <div id="peerList" class="list"></div>
+  </section>
+
+  <section class="panel player">
+    <div class="now">
+      <div class="cover" id="cover">♪</div>
+      <div class="meta">
+        <div id="nowTitle" class="title">还没有在放歌</div>
+        <div id="nowSub" class="sub">点左边任意一首开始，对方会跟着一起播</div>
+      </div>
+    </div>
+
+    <input id="seek" class="seek" type="range" min="0" max="1000" value="0" step="1" />
+    <div class="times"><span id="curTime">0:00</span><span id="durTime">0:00</span></div>
+
+    <div class="controls">
+      <button id="btnToggle" class="btn round" title="播放 / 暂停">▶</button>
+      <div class="offset">
+        <span class="label">个人延迟补偿</span>
+        <input id="offset" type="range" min="-500" max="500" step="10" value="0" />
+        <span id="offsetVal" class="mono">0 ms</span>
+      </div>
+    </div>
+
+    <div id="transferBar" class="progress" hidden>
+      <div id="transferFill" class="fill"></div>
+      <span id="transferText" class="mono"></span>
+    </div>
+  </section>
+
+  <section class="panel side">
+    <div class="panel-head"><h2>聊天</h2><span id="chatHint" class="hint"></span></div>
+    <div id="chatLog" class="chat"></div>
+    <form id="chatForm" class="chat-form">
+      <input id="chatInput" class="field" placeholder="说点什么…" autocomplete="off" />
+      <button class="btn primary" type="submit">发送</button>
+    </form>
+  </section>
+
+</main>
+
+<aside id="diag" class="diag" hidden>
+  <div class="diag-head"><b>诊断</b><button id="btnDiagClose" class="btn ghost small">收起</button></div>
+  <pre id="diagBody" class="mono"></pre>
+</aside>
+<button id="btnDiag" class="diag-toggle" title="诊断面板">i</button>
+
+<div id="toast" class="toast" hidden></div>
+<div id="tapGate" class="tap-gate" hidden><button id="btnTapPlay" class="btn primary big">点我继续播放</button></div>
+
+<audio id="audio" preload="auto"></audio>
+
+<script src="./vendor/mqtt.min.js"></script>
+<script type="module" src="./js/app.js"></script>
+</body>
+</html>

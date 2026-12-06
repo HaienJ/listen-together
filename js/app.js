@@ -1,0 +1,1029 @@
+import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js';
+import { Peer } from './peer.js';
+import { MqttLink } from './signaling.js';
+import * as store from './store.js';
+import { sampleOffset, pickOffset, targetPos, driftAction } from './sync-core.js';
+import { sendFile, parseFrame } from './transfer.js';
+
+/* ------------------------------------------------------------------ 状态 */
+const S = {
+  id: uid(),
+  room: '',
+  pin: '',
+  mqtt: null,
+  peer: null,
+  isHost: false,
+  peerId: '',
+  stopped: true,
+
+  tracks: new Map(),      // 本地曲库 hash -> track
+  peerTracks: new Map(),  // 对方曲库 hash -> {hash,name,size,duration}
+
+  audio: null,
+  currentHash: '',
+  objectUrl: '',
+  authState: null,        // {hash,pos,t0,playing,startAt,rate}
+  pendingState: null,     // 还没拿到时钟偏移时先存着
+  samples: [],
+  offset: 0,              // 对方时钟 − 我的时钟
+  userOffset: 0,
+  lastDiff: 0,
+  seeking: false,
+
+  incoming: null,
+  sending: null,
+
+  chat: [],
+  chatIds: new Set(),
+  reconnect: 0,
+  lastHelloAt: 0,
+  pingTimer: null,
+  pathInfo: { pair: 'unknown', local: '—', remote: '—' },
+};
+
+/* ------------------------------------------------------------------ 启动 */
+const VERSION = 'v0.1.3';
+boot();
+
+async function boot() {
+  S.audio = $('#audio');
+  S.audio.preload = 'auto';
+  $('#tapGate').hidden = true; // 双保险：默认不显示
+  document.title = `一起听 ${VERSION}`;
+
+  restorePrefs();
+  bindUI();
+
+  try {
+    const tracks = await store.allTracks();
+    for (const t of tracks || []) S.tracks.set(t.hash, t);
+  } catch (err) {
+    console.warn('读取本地曲库失败', err);
+  }
+  renderTracks();
+
+  try {
+    const msgs = await store.recentMessages(300);
+    for (const m of msgs) {
+      S.chat.push(m);
+      S.chatIds.add(m.id);
+      renderChat(m, false);
+    }
+    scrollChat();
+  } catch (err) {
+    console.warn('读取聊天记录失败', err);
+  }
+
+  setStatus('idle', '未连接');
+  setInterval(tick, 1000);
+}
+
+/* ------------------------------------------------------------------ 工具 */
+function toast(text, ms = 2600) {
+  const el = $('#toast');
+  el.textContent = text;
+  el.hidden = false;
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => (el.hidden = true), ms);
+}
+
+function setStatus(kind, text) {
+  const box = $('#status');
+  box.dataset.s = kind;
+  $('#statusText').textContent = text;
+  updateHints();
+}
+
+function updateHints() {
+  const connected = S.peer && S.peer.isOpen;
+  $('#peerHint').textContent = connected ? `对方 ${S.peerTracks.size} 首` : '';
+  $('#chatHint').textContent = connected ? '已连接' : '对方不在线时，消息会先存在本地';
+}
+
+function nowAuth() {
+  return S.isHost ? performance.now() : performance.now() + S.offset;
+}
+
+function savePrefs() {
+  try {
+    localStorage.setItem('lt-room', S.room);
+    localStorage.setItem('lt-pin', S.pin);
+    localStorage.setItem('lt-offset', String(S.userOffset));
+  } catch {}
+}
+
+function restorePrefs() {
+  try {
+    const room = localStorage.getItem('lt-room');
+    const pin = localStorage.getItem('lt-pin');
+    const off = Number(localStorage.getItem('lt-offset') || 0);
+    if (room) $('#roomCode').value = room;
+    if (pin) $('#pin').value = pin;
+    if (Number.isFinite(off)) {
+      S.userOffset = off;
+      $('#offset').value = String(off);
+      $('#offsetVal').textContent = off + ' ms';
+    }
+  } catch {}
+}
+
+/* ------------------------------------------------------------------ 连接 */
+async function connect() {
+  const room = $('#roomCode').value.trim();
+  const pin = $('#pin').value.trim() || '0000';
+  if (!room) return toast('先填一个房间码');
+  if (room.length < 4) return toast('房间码至少 4 位');
+
+  S.room = room;
+  S.pin = pin;
+  S.stopped = false;
+  S.reconnect = 0;
+  savePrefs();
+
+  teardownPeer();
+  S.samples = [];
+  S.offset = 0;
+  S.authState = null;
+  S.pendingState = null;
+  setStatus('connecting', '正在连接信令…');
+
+  try {
+    if (S.mqtt) S.mqtt.close();
+    const link = new MqttLink({ room, pin, id: S.id });
+    link.addEventListener('signal', (e) => onSignal(e.detail));
+    link.addEventListener('close', () => {
+      if (!S.stopped && S.peer) setStatus('reconnecting', '信令断开，重连中…');
+    });
+    await link.connect();
+    S.mqtt = link;
+    setStatus('waiting', '把房间码和口令发给对方，等他进来');
+    await sayHello();
+    $('#btnConnect').hidden = true;
+    $('#btnDisconnect').hidden = false;
+  } catch (err) {
+    setStatus('error', '连接失败');
+    toast(err.message || '连接失败');
+  }
+}
+
+async function sayHello() {
+  if (!S.mqtt) return;
+  S.lastHelloAt = Date.now();
+  try {
+    await S.mqtt.publish({ t: 'hello', at: Date.now() });
+  } catch {}
+}
+
+function disconnect() {
+  S.stopped = true;
+  try {
+    S.mqtt && S.mqtt.publish({ t: 'bye' }).catch(() => {});
+  } catch {}
+  const mqtt = S.mqtt;
+  S.mqtt = null;
+  setTimeout(() => mqtt && mqtt.close(), 200);
+
+  teardownPeer();
+  S.peerTracks.clear();
+  S.samples = [];
+  S.offset = 0;
+  S.authState = null;
+  setStatus('idle', '未连接');
+  renderPeer();
+  $('#btnConnect').hidden = false;
+  $('#btnDisconnect').hidden = true;
+  stopPing();
+}
+
+function teardownPeer() {
+  const p = S.peer;
+  S.peer = null;
+  if (p) {
+    try {
+      p.close();
+    } catch {}
+  }
+}
+
+async function onSignal(msg) {
+  if (msg.t === 'hello') {
+    S.peerId = msg.id;
+    if (Date.now() - S.lastHelloAt > 1500) sayHello();
+    if (S.peer) return;
+    if (S.id < msg.id) {
+      await startAsHost();
+    } else {
+      S.isHost = false;
+      setStatus('waiting', '对方准备中…');
+    }
+    return;
+  }
+
+  if (msg.id !== S.peerId) return;
+
+  if (msg.t === 'offer') {
+    await startAsGuest(msg.sdp);
+  } else if (msg.t === 'answer') {
+    if (S.peer) await S.peer.acceptAnswer(msg.sdp).catch((e) => console.warn(e));
+  } else if (msg.t === 'bye') {
+    toast('对方离开了');
+    teardownPeer();
+    setStatus('waiting', '等待对方…');
+  }
+}
+
+async function startAsHost() {
+  teardownPeer();
+  S.isHost = true;
+  setStatus('connecting', '正在建立直连…');
+  armConnectWatchdog();
+  const peer = new Peer({ isHost: true });
+  S.peer = peer;
+  await peer.init();
+  bindPeer(peer);
+  const offer = await peer.createOffer();
+  await S.mqtt.publish({ t: 'offer', sdp: offer });
+}
+
+async function startAsGuest(offer) {
+  teardownPeer();
+  S.isHost = false;
+  setStatus('connecting', '正在建立直连…');
+  armConnectWatchdog();
+  const peer = new Peer({ isHost: false });
+  S.peer = peer;
+  await peer.init();
+  bindPeer(peer);
+  const answer = await peer.acceptOffer(offer);
+  await S.mqtt.publish({ t: 'answer', sdp: answer });
+}
+
+function armConnectWatchdog() {
+  clearTimeout(armConnectWatchdog._t);
+  armConnectWatchdog._t = setTimeout(() => {
+    if (!S.peer || S.peer.isOpen || S.stopped) return;
+    setStatus('error', '连不上对方（20 秒超时）');
+    toast('连不上。试试：一人切到 4G、另一人留在 Wi-Fi，然后重连', 5200);
+  }, 20000);
+}
+
+function bindPeer(peer) {
+  peer.addEventListener('open', () => {
+    if (peer !== S.peer) return;
+    S.reconnect = 0;
+    setStatus('connected', '已连接');
+    sendLib();
+    sendHistory();
+    updateHints();
+    if (!S.isHost) startPing();
+  });
+  peer.addEventListener('close', () => {
+    if (peer !== S.peer || S.stopped) return;
+    onPeerDown();
+  });
+  peer.addEventListener('failed', () => {
+    if (peer !== S.peer || S.stopped) return;
+    onPeerDown();
+  });
+  peer.addEventListener('control', (e) => onControl(e.detail));
+  peer.addEventListener('binary', (e) => onBinary(e.detail));
+}
+
+function onPeerDown() {
+  S.reconnect += 1;
+  setStatus('reconnecting', `连接断开，正在重连（第 ${S.reconnect} 次）`);
+  teardownPeer();
+  if (S.reconnect > 6) {
+    setStatus('error', '重连多次失败，检查网络后点“连接”');
+    return;
+  }
+  setTimeout(() => {
+    if (!S.stopped && S.mqtt) sayHello();
+  }, 1500);
+}
+
+function startPing() {
+  stopPing();
+  S.pingTimer = setInterval(() => {
+    if (!S.peer || !S.peer.isOpen) return;
+    S.peer.sendJson({ t: 'ping', t0: performance.now() });
+  }, 2500);
+  if (S.peer) S.peer.sendJson({ t: 'ping', t0: performance.now() });
+}
+
+function stopPing() {
+  if (S.pingTimer) clearInterval(S.pingTimer);
+  S.pingTimer = null;
+}
+
+/* ------------------------------------------------------------------ 数据通道消息 */
+function onControl(msg) {
+  const peer = S.peer;
+  if (!peer) return;
+
+  switch (msg.t) {
+    case 'ping': {
+      const t1 = performance.now();
+      const t2 = performance.now();
+      peer.sendJson({ t: 'pong', t0: msg.t0, t1, t2 });
+      break;
+    }
+    case 'pong': {
+      const t3 = performance.now();
+      const s = sampleOffset(msg.t0, msg.t1, msg.t2, t3);
+      if (Number.isFinite(s.rtt) && s.rtt >= 0 && s.rtt < 5000) {
+        S.samples.push(s);
+        if (S.samples.length > 20) S.samples.shift();
+        S.offset = pickOffset(S.samples);
+        if (S.pendingState) {
+          const pending = S.pendingState;
+          S.pendingState = null;
+          applyState(pending);
+        }
+      }
+      break;
+    }
+    case 'lib': {
+      S.peerTracks = new Map();
+      for (const t of msg.tracks || []) S.peerTracks.set(t.hash, t);
+      renderPeer();
+      updateHints();
+      break;
+    }
+    case 'want':
+      onWant(msg.hash);
+      break;
+    case 'file-start':
+      onFileStart(msg);
+      break;
+    case 'file-end':
+      onFileEnd();
+      break;
+    case 'chat':
+      receiveChat(msg);
+      break;
+    case 'history':
+      for (const m of msg.msgs || []) {
+        if (S.chatIds.has(m.id)) continue;
+        receiveChat(m);
+      }
+      break;
+    case 'state':
+      onState(msg.state);
+      break;
+    case 'ask-play':
+      if (S.isHost) hostPlay(msg.hash, msg.pos || 0);
+      break;
+    case 'ask-pause':
+      if (S.isHost) hostPause();
+      break;
+    case 'ask-seek':
+      if (S.isHost) hostSeek(msg.pos || 0);
+      break;
+    case 'no-track':
+      toast('对方那边没有这首歌');
+      break;
+    case 'bye':
+      toast('对方离开了');
+      teardownPeer();
+      setStatus('waiting', '等待对方…');
+      break;
+  }
+}
+
+/* ------------------------------------------------------------------ 曲库 */
+function sendLib() {
+  if (!S.peer) return;
+  const tracks = [...S.tracks.values()].map((t) => ({
+    hash: t.hash,
+    name: t.name,
+    size: t.size,
+    duration: t.duration || 0,
+  }));
+  S.peer.sendJson({ t: 'lib', tracks });
+}
+
+async function importFiles(files) {
+  for (const file of files) {
+    if (!file.type || !file.type.startsWith('audio/')) {
+      if (!/\.(mp3|m4a|aac|flac|wav|ogg|opus)$/i.test(file.name)) {
+        toast(`跳过不是音频的文件：${file.name}`);
+        continue;
+      }
+    }
+    const hash = await fileId(file);
+    if (S.tracks.has(hash)) {
+      toast(`已有：${file.name}`);
+      continue;
+    }
+    toast(`正在读取：${file.name}`);
+    const duration = await probeDuration(file);
+    const track = {
+      hash,
+      name: file.name,
+      size: file.size,
+      type: file.type || 'audio/mpeg',
+      duration,
+      addingAt: Date.now(),
+      blob: file,
+    };
+    try {
+      await store.putTrack(track);
+      S.tracks.set(hash, track);
+      renderTracks();
+      sendLib();
+    } catch (err) {
+      toast(`保存失败（可能是空间不够）：${file.name}`);
+      console.warn(err);
+    }
+  }
+}
+
+function onWant(hash) {
+  if (!S.peer || !S.peer.isOpen) return;
+  const t = S.tracks.get(hash);
+  if (!t) {
+    S.peer.sendJson({ t: 'no-track', hash });
+    return;
+  }
+  if (S.sending) {
+    toast('正在传另一首，稍等');
+    return;
+  }
+  S.sending = { hash };
+  showTransfer(`正在发送 ${t.name}`, 0);
+  sendFile(S.peer, t.blob, t, (p) => setTransfer(p, `发送中 ${t.name} ${Math.round(p * 100)}%`))
+    .then(() => toast('发送完成'))
+    .catch((err) => toast('发送失败：' + (err.message || err)))
+    .finally(() => {
+      S.sending = null;
+      hideTransfer();
+    });
+}
+
+function onFileStart(msg) {
+  S.incoming = {
+    hash: msg.hash,
+    name: msg.name,
+    size: msg.size || 0,
+    mime: msg.mime || 'audio/mpeg',
+    chunks: [],
+    received: 0,
+  };
+  showTransfer(`正在接收 ${msg.name}`, 0);
+}
+
+function onBinary(bytes) {
+  const inc = S.incoming;
+  if (!inc) return;
+  const frame = parseFrame(bytes);
+  if (!frame) return;
+  inc.chunks.push(frame.data);
+  inc.received += frame.data.byteLength;
+  const p = inc.size ? Math.min(1, inc.received / inc.size) : 0;
+  setTransfer(p, `接收中 ${inc.name} ${Math.round(p * 100)}%`);
+}
+
+async function onFileEnd() {
+  const inc = S.incoming;
+  if (!inc) return;
+  S.incoming = null;
+  hideTransfer();
+
+  const blob = new Blob(inc.chunks, { type: inc.mime });
+  const id = await fileId(blob);
+  if (id !== inc.hash) {
+    toast('文件校验没对上，请重传一次');
+    return;
+  }
+  const duration = await probeDuration(blob);
+  const track = {
+    hash: id,
+    name: inc.name,
+    size: blob.size,
+    type: inc.mime,
+    duration,
+    blob,
+  };
+  try {
+    await store.putTrack(track);
+    S.tracks.set(id, track);
+    renderTracks();
+    sendLib();
+    toast(`收到：${inc.name}`);
+    // 如果对方正在放这首，传完立刻跟上
+    const st = S.authState;
+    if (st && st.hash === id && st.playing) {
+      const cur = targetPos(st, nowAuth());
+      const t = nowAuth();
+      S.pendingState = null;
+      applyState({ hash: id, pos: cur, t0: t, playing: true, startAt: t + 800, rate: 1 });
+    }
+  } catch (err) {
+    toast('保存失败（可能是空间不够）');
+    console.warn(err);
+  }
+}
+
+/* ------------------------------------------------------------------ 播放与同步 */
+async function ensureTrack(hash) {
+  if (!hash) return false;
+  if (S.currentHash === hash && S.audio.src) return true;
+  let t = S.tracks.get(hash);
+  if (!t) {
+    t = await store.getTrack(hash);
+    if (t) S.tracks.set(hash, t);
+  }
+  if (!t) return false;
+  if (S.objectUrl) URL.revokeObjectURL(S.objectUrl);
+  S.objectUrl = URL.createObjectURL(t.blob);
+  S.audio.src = S.objectUrl;
+  S.currentHash = hash;
+  renderNow(t);
+  return true;
+}
+
+function whenMetadata() {
+  const a = S.audio;
+  if (a.readyState >= 1) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => {
+      a.removeEventListener('loadedmetadata', done);
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(done, 3000);
+    a.addEventListener('loadedmetadata', done);
+  });
+}
+
+function onState(st) {
+  applyState(st);
+}
+
+async function applyState(st) {
+  if (!st || !st.hash) return;
+  if (!S.isHost && S.samples.length === 0) {
+    S.pendingState = st;
+    return;
+  }
+  const ok = await ensureTrack(st.hash);
+  if (!ok) {
+    if (S.peer && S.peer.isOpen && !S.incoming && !S.sending) {
+      S.peer.sendJson({ t: 'want', hash: st.hash });
+      toast('这首歌不在本地，正在自动接收，传完会自动跟上播放');
+    } else {
+      toast('这首歌不在你本地，先在对方列表里点“传给我”');
+    }
+    return;
+  }
+  await whenMetadata();
+  S.authState = st;
+
+  if (!st.playing) {
+    S.audio.pause();
+    const pos = Math.max(0, (st.pos || 0) + S.userOffset / 1000);
+    try {
+      S.audio.currentTime = pos;
+    } catch {}
+    uiPlaying(false);
+    return;
+  }
+
+  const now = nowAuth();
+  const startAt = Number(st.startAt) || now;
+  const delay = Math.max(0, startAt - now);
+  const posAtStart = (st.pos || 0) + (startAt - st.t0) / 1000;
+  const target = Math.max(0, posAtStart + S.userOffset / 1000);
+
+  clearTimeout(applyState._timer);
+  applyState._timer = setTimeout(async () => {
+    try {
+      S.audio.currentTime = target;
+      S.audio.playbackRate = 1;
+      await S.audio.play();
+      uiPlaying(true);
+    } catch {
+      showTapGate(target);
+    }
+  }, delay);
+}
+
+function hostIssue(st) {
+  S.authState = st;
+  if (S.peer && S.peer.isOpen) S.peer.sendJson({ t: 'state', state: st });
+  applyState(st);
+}
+
+function hostPlay(hash, pos) {
+  if (!S.tracks.has(hash)) {
+    if (S.peer) S.peer.sendJson({ t: 'no-track', hash });
+    return;
+  }
+  if (S.currentHash !== hash) pos = 0; // 换歌从 0 开始
+  const now = performance.now();
+  hostIssue({
+    hash,
+    pos: Math.max(0, pos || 0),
+    t0: now,
+    playing: true,
+    startAt: now + 1200,
+    rate: 1,
+  });
+}
+
+function hostPause() {
+  const now = performance.now();
+  S.audio.pause();
+  hostIssue({
+    hash: S.currentHash,
+    pos: S.audio.currentTime || 0,
+    t0: now,
+    playing: false,
+    rate: 1,
+  });
+}
+
+function hostSeek(pos) {
+  const now = performance.now();
+  hostIssue({
+    hash: S.currentHash,
+    pos: Math.max(0, pos || 0),
+    t0: now,
+    playing: !S.audio.paused,
+    startAt: now + 800,
+    rate: 1,
+  });
+}
+
+async function playTrack(hash) {
+  if (!hash) return;
+  const connected = S.peer && S.peer.isOpen;
+
+  if (!connected) {
+    const ok = await ensureTrack(hash);
+    if (!ok) return toast('这首歌不在本地');
+    S.authState = null;
+    try {
+      S.audio.currentTime = 0;
+      await S.audio.play();
+      uiPlaying(true);
+    } catch {
+      showTapGate(0);
+    }
+    return;
+  }
+
+  if (S.isHost) {
+    hostPlay(hash, 0);
+  } else {
+    S.peer.sendJson({ t: 'ask-play', hash, pos: 0 });
+  }
+}
+
+/** 一个键管播放和暂停：现在在放就暂停，现在停着就播 */
+async function togglePlayback() {
+  if (!S.currentHash) {
+    const first = [...S.tracks.keys()][0];
+    if (first) return playTrack(first);
+    return toast('先导入或选一首歌');
+  }
+
+  const playing = !S.audio.paused;
+  const connected = S.peer && S.peer.isOpen;
+  const from = S.audio.currentTime || 0;
+
+  if (!connected) {
+    if (playing) {
+      S.audio.pause();
+      uiPlaying(false);
+    } else {
+      try {
+        await S.audio.play();
+        uiPlaying(true);
+      } catch {
+        showTapGate(from);
+      }
+    }
+    return;
+  }
+
+  if (playing) {
+    if (S.isHost) hostPause();
+    else S.peer.sendJson({ t: 'ask-pause' });
+  } else {
+    if (S.isHost) hostPlay(S.currentHash, S.authState ? from : 0);
+    else S.peer.sendJson({ t: 'ask-play', hash: S.currentHash, pos: from });
+  }
+}
+
+function tick() {
+  updateTimes();
+  updateDiag();
+
+  // 每 3 秒问一次“现在走的是直连还是中继”
+  if (S.peer && S.peer.isOpen && Date.now() - (tick._pathAt || 0) > 3000) {
+    tick._pathAt = Date.now();
+    S.peer.getPathInfo().then((p) => {
+      S.pathInfo = p;
+    });
+  }
+
+  const st = S.authState;
+  if (!st || !st.playing) return;
+  if (!S.currentHash || S.audio.paused) return;
+
+  const target = targetPos(st, nowAuth()) + S.userOffset / 1000;
+  const diffMs = (S.audio.currentTime - target) * 1000;
+  S.lastDiff = diffMs;
+  const act = driftAction(diffMs);
+
+  if (act.mode === 'seek') {
+    try {
+      S.audio.currentTime = target;
+    } catch {}
+    S.audio.playbackRate = 1;
+  } else if (act.mode === 'rate') {
+    S.audio.playbackRate = act.rate;
+  } else if (S.audio.playbackRate !== 1) {
+    S.audio.playbackRate = 1;
+  }
+}
+
+/* ------------------------------------------------------------------ 界面 */
+function bindUI() {
+  $('#btnConnect').addEventListener('click', connect);
+  $('#btnDisconnect').addEventListener('click', disconnect);
+
+  $('#roomCode').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') connect();
+  });
+  $('#pin').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') connect();
+  });
+
+  $('#fileInput').addEventListener('change', async (e) => {
+    const files = [...(e.target.files || [])];
+    e.target.value = '';
+    if (files.length) await importFiles(files);
+  });
+
+  $('#trackList').addEventListener('click', (e) => {
+    const row = e.target.closest('.row');
+    if (!row) return;
+    const hash = row.dataset.hash;
+    const btn = e.target.closest('button');
+    if (btn && btn.dataset.act === 'del') {
+      deleteTrack(hash);
+      return;
+    }
+    playTrack(hash);
+  });
+
+  $('#peerList').addEventListener('click', (e) => {
+    const row = e.target.closest('.row');
+    if (!row) return;
+    const hash = row.dataset.hash;
+    if (S.tracks.has(hash)) {
+      playTrack(hash);
+    } else {
+      if (!S.peer || !S.peer.isOpen) return toast('对方不在线');
+      S.peer.sendJson({ t: 'want', hash });
+      toast('已请求对方发送…');
+    }
+  });
+
+  $('#btnToggle').addEventListener('click', togglePlayback);
+
+  const seek = $('#seek');
+  seek.addEventListener('input', () => {
+    S.seeking = true;
+    const dur = S.audio.duration || 0;
+    $('#curTime').textContent = fmtTime((seek.value / 1000) * dur);
+  });
+  seek.addEventListener('change', () => {
+    S.seeking = false;
+    const dur = S.audio.duration || 0;
+    const pos = (seek.value / 1000) * dur;
+    const connected = S.peer && S.peer.isOpen;
+    if (!connected) {
+      try {
+        S.audio.currentTime = pos;
+      } catch {}
+      return;
+    }
+    if (S.isHost) hostSeek(pos);
+    else S.peer.sendJson({ t: 'ask-seek', pos });
+  });
+
+  $('#offset').addEventListener('input', (e) => {
+    S.userOffset = Number(e.target.value) || 0;
+    $('#offsetVal').textContent = S.userOffset + ' ms';
+    savePrefs();
+  });
+
+  $('#chatForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const input = $('#chatInput');
+    const text = input.value.trim();
+    if (!text) return;
+    input.value = '';
+    sendChat(text);
+  });
+
+  $('#btnDiag').addEventListener('click', () => {
+    const el = $('#diag');
+    el.hidden = !el.hidden;
+  });
+  $('#btnDiagClose').addEventListener('click', () => ($('#diag').hidden = true));
+
+  S.audio.addEventListener('loadedmetadata', updateTimes);
+  S.audio.addEventListener('play', () => uiPlaying(true));
+  S.audio.addEventListener('pause', () => uiPlaying(false));
+  window.addEventListener('beforeunload', () => {
+    try {
+      S.mqtt && S.mqtt.publish({ t: 'bye' });
+    } catch {}
+  });
+}
+
+function uiPlaying(on) {
+  $('#cover').classList.toggle('playing', !!on);
+  const btn = $('#btnToggle');
+  if (!btn) return;
+  btn.textContent = on ? '❚❚' : '▶';
+  btn.title = on ? '暂停' : '播放';
+}
+
+function scrollChat() {
+  const box = $('#chatLog');
+  box.scrollTop = box.scrollHeight;
+}
+
+function renderTracks() {
+  const box = $('#trackList');
+  const list = [...S.tracks.values()].sort((a, b) => (b.addingAt || 0) - (a.addingAt || 0));
+  box.innerHTML = list
+    .map(
+      (t) => `
+      <div class="row ${S.currentHash === t.hash ? 'on' : ''}" data-hash="${t.hash}">
+        <div class="row-main">
+          <div class="row-title">${escapeHtml(t.name)}</div>
+          <div class="row-sub">${humanSize(t.size)} · ${fmtTime(t.duration || 0)}</div>
+        </div>
+        <button class="btn small" data-act="play">播放</button>
+        <button class="btn small ghost" data-act="del" title="从本地删除">✕</button>
+      </div>`
+    )
+    .join('');
+  updateHints();
+}
+
+function renderPeer() {
+  const box = $('#peerList');
+  const list = [...S.peerTracks.values()];
+  box.innerHTML = list
+    .map((t) => {
+      const have = S.tracks.has(t.hash);
+      return `
+      <div class="row" data-hash="${t.hash}">
+        <div class="row-main">
+          <div class="row-title">${escapeHtml(t.name)}</div>
+          <div class="row-sub">${humanSize(t.size)} ${have ? '· 本地已有' : '· 需要传输'}</div>
+        </div>
+        <button class="btn small">${have ? '播放' : '传给我'}</button>
+      </div>`;
+    })
+    .join('');
+}
+
+function renderNow(track) {
+  $('#nowTitle').textContent = track ? track.name : '还没有在放歌';
+  $('#nowSub').textContent = track ? `${humanSize(track.size)} · ${fmtTime(track.duration || 0)}` : '';
+  $('#durTime').textContent = fmtTime(track ? track.duration || 0 : 0);
+}
+
+function updateTimes() {
+  const a = S.audio;
+  if (!S.seeking) {
+    const dur = a.duration || (S.tracks.get(S.currentHash) || {}).duration || 0;
+    $('#curTime').textContent = fmtTime(a.currentTime || 0);
+    $('#durTime').textContent = fmtTime(dur);
+    if (dur > 0) {
+      const v = Math.round(((a.currentTime || 0) / dur) * 1000);
+      if (document.activeElement !== $('#seek')) $('#seek').value = String(v);
+    }
+  }
+}
+
+function renderChat(msg, scroll = true) {
+  const box = $('#chatLog');
+  const div = document.createElement('div');
+  div.className = 'msg ' + (msg.mine ? 'mine' : 'their');
+  const time = new Date(msg.ts || Date.now());
+  div.innerHTML = `${escapeHtml(msg.text)}<time>${String(time.getHours()).padStart(2, '0')}:${String(
+    time.getMinutes()
+  ).padStart(2, '0')}</time>`;
+  box.appendChild(div);
+  if (scroll) scrollChat();
+}
+
+function sendChat(text) {
+  const now = Date.now();
+  const msg = { id: uid(), text, ts: now, mine: true };
+  S.chat.push(msg);
+  S.chatIds.add(msg.id);
+  store.addMessage(msg).catch(() => {});
+  renderChat(msg);
+  if (S.peer && S.peer.isOpen) S.peer.sendJson({ t: 'chat', id: msg.id, text, ts: now });
+}
+
+function receiveChat(m) {
+  if (!m || !m.id || S.chatIds.has(m.id)) return;
+  S.chatIds.add(m.id);
+  const msg = { id: m.id, text: m.text, ts: m.ts || Date.now(), mine: false };
+  S.chat.push(msg);
+  store.addMessage(msg).catch(() => {});
+  renderChat(msg);
+}
+
+function sendHistory() {
+  if (!S.peer) return;
+  const msgs = S.chat.slice(-30).map((m) => ({ id: m.id, text: m.text, ts: m.ts }));
+  S.peer.sendJson({ t: 'history', msgs });
+}
+
+async function deleteTrack(hash) {
+  const t = S.tracks.get(hash);
+  if (!t) return;
+  if (!confirm(`删除本地文件「${t.name}」？`)) return;
+  S.tracks.delete(hash);
+  try {
+    await store.deleteTrack(hash);
+  } catch {}
+  if (S.currentHash === hash) {
+    S.audio.pause();
+    S.audio.removeAttribute('src');
+    S.currentHash = '';
+    renderNow(null);
+  }
+  renderTracks();
+  sendLib();
+}
+
+function showTransfer(text, p) {
+  $('#transferBar').hidden = false;
+  setTransfer(p || 0, text);
+}
+
+function setTransfer(p, text) {
+  $('#transferFill').style.width = `${Math.round((p || 0) * 100)}%`;
+  $('#transferText').textContent = text || '';
+}
+
+function hideTransfer() {
+  $('#transferBar').hidden = true;
+  $('#transferFill').style.width = '0%';
+}
+
+function showTapGate(target) {
+  // 没有加载任何歌的时候不要弹这个，否则用户点了也没东西可放
+  if (!S.audio.src) return;
+  $('#tapGate').hidden = false;
+  const btn = $('#btnTapPlay');
+  btn.onclick = async () => {
+    try {
+      if (Number.isFinite(target)) S.audio.currentTime = target;
+      await S.audio.play();
+      $('#tapGate').hidden = true;
+      uiPlaying(true);
+    } catch (err) {
+      toast(`还是放不了：${err && err.name ? err.name : '未知原因'}`);
+    }
+  };
+}
+
+function updateDiag() {
+  const el = $('#diagBody');
+  if (!el || $('#diag').hidden) return;
+  const pc = S.peer && S.peer.pc;
+  const dc = S.peer && S.peer.dc;
+  const rtts = S.samples.map((s) => Math.round(s.rtt));
+  el.textContent = [
+    `版本        ${VERSION}`,
+    `角色        ${S.isHost ? '发起方（时间基准）' : '加入方'}`,
+    `状态        ${$('#statusText').textContent}`,
+    `数据通道    ${dc ? dc.readyState : '—'}`,
+    `ICE         ${pc ? pc.iceConnectionState : '—'}`,
+    `连接        ${pc ? pc.connectionState : '—'}`,
+    `通路        ${S.pathInfo.pair === 'relay' ? '中继（TURN）' : S.pathInfo.pair === 'direct' ? '直连（P2P）' : '—'}`,
+    `候选        ${S.pathInfo.local} → ${S.pathInfo.remote}`,
+    `RTT         ${rtts.length ? rtts[rtts.length - 1] + ' ms' : '—'}`,
+    `时钟偏移    ${S.isHost ? '0（基准）' : S.offset.toFixed(1) + ' ms'}`,
+    `当前误差    ${Math.round(S.lastDiff)} ms`,
+    `播放速度    ${S.audio.playbackRate.toFixed(3)}`,
+    `本地曲库    ${S.tracks.size} 首`,
+    `对方曲库    ${S.peerTracks.size} 首`,
+    `重连次数    ${S.reconnect}`,
+  ].join('\n');
+}

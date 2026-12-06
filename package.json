@@ -1,0 +1,11 @@
+{
+  "name": "listen-together",
+  "version": "0.1.0",
+  "private": true,
+  "description": "两个人异地同步听歌（点对点，无服务器）",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  }
+}
