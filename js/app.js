@@ -1,9 +1,10 @@
-import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js?v=v0.5.9';
-import { Peer } from './peer.js?v=v0.5.9';
-import { MqttLink } from './signaling.js?v=v0.5.9';
-import * as store from './store.js?v=v0.5.9';
-import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js?v=v0.5.9';
-import { sendFile, parseFrame } from './transfer.js?v=v0.5.9';
+import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js?v=v0.6.0';
+import { Peer } from './peer.js?v=v0.6.0';
+import { MqttLink } from './signaling.js?v=v0.6.0';
+import * as store from './store.js?v=v0.6.0';
+import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js?v=v0.6.0';
+import { sendFile, parseFrame } from './transfer.js?v=v0.6.0';
+import { readZipDirectory, readZipEntry, commonRoot, folderOf } from './zip.js?v=v0.6.0';
 
 /* ------------------------------------------------------------------ 状态 */
 const S = {
@@ -49,6 +50,7 @@ const S = {
   fetchQueue: [],
   fetchTotal: 0,
   fetchDone: 0,
+  collapsedFolders: new Set(),
 
   callMode: 'idle',     // idle | calling | ringing | active
   muted: false,
@@ -78,7 +80,7 @@ const S = {
 };
 
 /* ------------------------------------------------------------------ 启动 */
-const VERSION = 'v0.5.9';
+const VERSION = 'v0.6.0';
 boot();
 
 async function boot() {
@@ -556,40 +558,118 @@ function sendLib() {
   S.peer.sendJson({ t: 'lib', tracks });
 }
 
-async function importFiles(files) {
-  for (const file of files) {
-    if (!file.type || !file.type.startsWith('audio/')) {
-      if (!/\.(mp3|m4a|aac|flac|wav|ogg|opus)$/i.test(file.name)) {
-        toast(`跳过不是音频的文件：${file.name}`);
-        continue;
-      }
-    }
-    const hash = await fileId(file);
-    if (S.tracks.has(hash)) {
-      toast(`已有：${file.name}`);
+const AUDIO_RE = /\.(mp3|m4a|aac|flac|wav|ogg|opus|wma|ape|alac)$/i;
+
+function isAudioFile(file) {
+  if (file.type && file.type.startsWith('audio/')) return true;
+  return AUDIO_RE.test(file.name);
+}
+
+function mimeOf(name) {
+  const ext = (name.split('.').pop() || '').toLowerCase();
+  const map = {
+    mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', flac: 'audio/flac',
+    wav: 'audio/wav', ogg: 'audio/ogg', opus: 'audio/ogg', wma: 'audio/x-ms-wma', ape: 'audio/x-ape',
+  };
+  return map[ext] || 'audio/mpeg';
+}
+
+
+async function importEntries(entries) {
+  if (!entries.length) return;
+  const total = entries.length;
+  let added = 0;
+  let skipped = 0;
+  let i = 0;
+  for (const item of entries) {
+    i++;
+    const file = item.file;
+    if (!isAudioFile(file)) {
+      skipped++;
       continue;
     }
-    toast(`正在读取：${file.name}`);
+    if (total > 1) showTransfer(`导入 ${i}/${total} · ${file.name}`, 0);
+    const hash = await fileId(file);
+    if (S.tracks.has(hash)) {
+      skipped++;
+      continue;
+    }
     const duration = await probeDuration(file);
     const track = {
       hash,
       name: file.name,
       size: file.size,
-      type: file.type || 'audio/mpeg',
+      type: file.type || mimeOf(file.name),
       duration,
+      folder: item.folder || '',
       addingAt: Date.now(),
       blob: file,
     };
     try {
       await store.putTrack(track);
       S.tracks.set(hash, track);
-      renderTracks();
-      sendLib();
+      added++;
     } catch (err) {
-      toast(`保存失败（可能是空间不够）：${file.name}`);
+      toast(`保存失败（空间可能不够）：${file.name}`);
       console.warn(err);
     }
   }
+  hideTransfer();
+  renderTracks();
+  sendLib();
+  if (total > 1) {
+    toast(`导入完成：新增 ${added} 首${skipped ? `，跳过 ${skipped} 首` : ''}`, 4000);
+  } else if (!added && !skipped) {
+    toast('没有可导入的音频');
+  }
+}
+
+async function importFiles(files) {
+  await importEntries([...files].map((file) => ({ file, folder: '' })));
+}
+
+/** 整个文件夹：保留子文件夹作为分类 */
+async function importFolderFiles(fileList) {
+  const files = [...fileList];
+  if (!files.length) return;
+  const paths = files.map((f) => f.webkitRelativePath || f.name);
+  const root = commonRoot(paths);
+  await importEntries(files.map((f, i) => ({ file: f, folder: folderOf(paths[i], root) })));
+}
+
+/** 压缩包：在前端解开，按包内目录分好类再导入 */
+async function importZipFile(file) {
+  if (!file) return;
+  if (typeof DecompressionStream !== 'function') {
+    return toast('这台设备的浏览器不支持解压，请改用「文件夹」导入', 5000);
+  }
+  let zip;
+  try {
+    zip = await readZipDirectory(file);
+  } catch (err) {
+    return toast('读取压缩包失败：' + err.message, 4000);
+  }
+  const audioEntries = zip.entries.filter((e) => AUDIO_RE.test(e.name));
+  if (!audioEntries.length) return toast('压缩包里没找到音频文件', 4000);
+  const root = commonRoot(zip.entries.map((e) => e.name));
+  const out = [];
+  let done = 0;
+  for (const entry of audioEntries) {
+    done++;
+    showTransfer(`解压 ${done}/${audioEntries.length}`, done / audioEntries.length);
+    try {
+      const blob = await readZipEntry(zip, entry);
+      const name = entry.name.split('/').pop();
+      out.push({
+        file: new File([blob], name, { type: mimeOf(name) }),
+        folder: folderOf(entry.name, root),
+      });
+    } catch (err) {
+      console.warn('解压失败', entry.name, err);
+    }
+  }
+  hideTransfer();
+  await importEntries(out);
 }
 
 function onWant(hash) {
@@ -1992,7 +2072,31 @@ function bindUI() {
     if (files.length) await importFiles(files);
   });
 
+  $('#folderInput').addEventListener('change', async (e) => {
+    const files = [...(e.target.files || [])];
+    e.target.value = '';
+    if (files.length) await importFolderFiles(files);
+  });
+
+  $('#zipInput').addEventListener('change', async (e) => {
+    const file = (e.target.files || [])[0];
+    e.target.value = '';
+    if (file) await importZipFile(file);
+  });
+
   $('#trackList').addEventListener('click', (e) => {
+    const head = e.target.closest('.folder-head');
+    if (head) {
+      const folder = head.dataset.folder || '';
+      if (e.target.closest('button[data-act="playfolder"]')) {
+        playFolder(folder);
+        return;
+      }
+      if (S.collapsedFolders.has(folder)) S.collapsedFolders.delete(folder);
+      else S.collapsedFolders.add(folder);
+      renderTracks();
+      return;
+    }
     const row = e.target.closest('.row');
     if (!row) return;
     const hash = row.dataset.hash;
@@ -2231,12 +2335,8 @@ function scrollChat() {
   box.scrollTop = box.scrollHeight;
 }
 
-function renderTracks() {
-  const box = $('#trackList');
-  const list = [...S.tracks.values()].sort((a, b) => (b.addingAt || 0) - (a.addingAt || 0));
-  box.innerHTML = list
-    .map(
-      (t) => `
+function trackRowHtml(t) {
+  return `
       <div class="row ${S.currentHash === t.hash ? 'on' : ''}" data-hash="${t.hash}">
         <div class="row-main">
           <div class="row-title">${escapeHtml(t.name)}</div>
@@ -2245,10 +2345,59 @@ function renderTracks() {
         <button class="btn small" data-act="play">播放</button>
         <button class="btn small ghost" data-act="add" title="加入播放列表">＋</button>
         <button class="btn small ghost" data-act="del" title="从本地删除">✕</button>
-      </div>`
-    )
+      </div>`;
+}
+
+function sortedTracksOf(folder) {
+  return [...S.tracks.values()]
+    .filter((t) => (t.folder || '') === folder)
+    .sort((a, b) => a.name.localeCompare(b.name, 'zh'));
+}
+
+function renderTracks() {
+  const box = $('#trackList');
+  const all = [...S.tracks.values()];
+  if (!all.length) {
+    box.innerHTML = '';
+    updateHints();
+    return;
+  }
+  const folders = [...new Set(all.map((t) => t.folder || ''))];
+  // 只有散装歌曲时不出分组头，保持原来的干净样子
+  if (folders.length === 1 && !folders[0]) {
+    box.innerHTML = sortedTracksOf('').map(trackRowHtml).join('');
+    updateHints();
+    return;
+  }
+  folders.sort((a, b) => (a === '' ? 1 : b === '' ? -1 : a.localeCompare(b, 'zh')));
+  box.innerHTML = folders
+    .map((folder) => {
+      const tracks = sortedTracksOf(folder);
+      const collapsed = S.collapsedFolders.has(folder);
+      return `
+        <div class="folder-head" data-folder="${escapeHtml(folder)}">
+          <div class="folder-name">
+            <span class="folder-caret">${collapsed ? '▸' : '▾'}</span>
+            ${escapeHtml(folder || '未分类')}
+            <span class="folder-count">${tracks.length}</span>
+          </div>
+          <button class="btn small ghost" data-act="playfolder">播放全部</button>
+        </div>` + (collapsed ? '' : tracks.map(trackRowHtml).join(''));
+    })
     .join('');
   updateHints();
+}
+
+/** 把一个分类一次性放进播放列表并从第一首开始 */
+async function playFolder(folder) {
+  const tracks = sortedTracksOf(folder);
+  if (!tracks.length) return;
+  S.queue = tracks.map((t) => t.hash);
+  S.queueIndex = 0;
+  renderQueue();
+  broadcastQueue();
+  await playTrack(S.queue[0]);
+  toast(`开始播放「${folder || '未分类'}」共 ${tracks.length} 首`, 2400);
 }
 
 function renderPeer() {
