@@ -5,12 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>一起听</title>
 <meta name="theme-color" content="#0b1220" />
-<meta name="app-version" content="v0.5.9" />
+<meta name="app-version" content="v0.6.0" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <meta name="apple-mobile-web-app-title" content="一起听" />
 <link rel="manifest" href="./manifest.webmanifest" />
-<link rel="stylesheet" href="./css/style.css?v=v0.5.9" />
+<link rel="stylesheet" href="./css/style.css?v=v0.6.0" />
 </head>
 <body>
 
@@ -34,7 +34,11 @@
   <section class="panel lib">
     <div class="panel-head">
       <h2>我的曲库</h2>
-      <label class="btn small">导入<input id="fileInput" type="file" accept="audio/*" multiple hidden /></label>
+      <div class="head-actions">
+        <label class="btn small">导入<input id="fileInput" type="file" accept="audio/*" multiple hidden /></label>
+        <label class="btn small">文件夹<input id="folderInput" type="file" webkitdirectory multiple hidden /></label>
+        <label class="btn small">压缩包<input id="zipInput" type="file" accept=".zip,application/zip" hidden /></label>
+      </div>
     </div>
     <div id="trackList" class="list"></div>
 
