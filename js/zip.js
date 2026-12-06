@@ -86,8 +86,27 @@ export async function readZipDirectory(file) {
   return { file, size: file.size, entries };
 }
 
+/** zip 压缩方式的可读名字，报错时用得上 */
+export function methodName(method) {
+  const names = {
+    0: '仅存储',
+    8: 'Deflate（标准）',
+    9: 'Deflate64',
+    12: 'BZip2',
+    14: 'LZMA',
+    93: 'Zstandard',
+    95: 'XZ',
+    98: 'PPMd',
+    99: 'AES 加密',
+  };
+  return names[method] || `未知方式 ${method}`;
+}
+
 /** 取出一条的内容（只读这一条需要的那几 MB） */
 export async function readZipEntry(zip, entry) {
+  if (entry.method === 99) {
+    throw new Error('这个压缩包是加密的（AES），请先解压再导入');
+  }
   const need = 30 + 1024; // 本地头 + 文件名/扩展段（留足余量）
   let head;
   try {
@@ -101,6 +120,8 @@ export async function readZipEntry(zip, entry) {
   if (head.length < 30 || dv.getUint32(0, true) !== 0x04034b50) {
     throw new Error('数据损坏');
   }
+  const flags = dv.getUint16(6, true);
+  if (flags & 1) throw new Error('这个压缩包带密码，请先解压再导入');
   const nameLen = dv.getUint16(26, true);
   const extraLen = dv.getUint16(28, true);
   const dataStart = entry.localOff + 30 + nameLen + extraLen;
@@ -113,7 +134,7 @@ export async function readZipEntry(zip, entry) {
     const stream = raw.stream().pipeThrough(new DecompressionStream('deflate-raw'));
     return await new Response(stream).blob();
   }
-  throw new Error('不支持的压缩方式（只认 store / deflate）');
+  throw new Error(`这个包用的是 ${methodName(entry.method)} 压缩，请用普通 ZIP（Deflate）重新压缩`);
 }
 
 /** 所有路径共同的第一层文件夹（用户选的那个根目录 / 压缩包的顶层文件夹） */

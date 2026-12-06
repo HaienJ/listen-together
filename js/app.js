@@ -1,10 +1,10 @@
-import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js?v=v0.6.1';
-import { Peer } from './peer.js?v=v0.6.1';
-import { MqttLink } from './signaling.js?v=v0.6.1';
-import * as store from './store.js?v=v0.6.1';
-import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js?v=v0.6.1';
-import { sendFile, parseFrame } from './transfer.js?v=v0.6.1';
-import { readZipDirectory, readZipEntry, commonRoot, folderOf } from './zip.js?v=v0.6.1';
+import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js?v=v0.6.2';
+import { Peer } from './peer.js?v=v0.6.2';
+import { MqttLink } from './signaling.js?v=v0.6.2';
+import * as store from './store.js?v=v0.6.2';
+import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js?v=v0.6.2';
+import { sendFile, parseFrame } from './transfer.js?v=v0.6.2';
+import { readZipDirectory, readZipEntry, commonRoot, folderOf } from './zip.js?v=v0.6.2';
 
 /* ------------------------------------------------------------------ 状态 */
 const S = {
@@ -80,7 +80,7 @@ const S = {
 };
 
 /* ------------------------------------------------------------------ 启动 */
-const VERSION = 'v0.6.1';
+const VERSION = 'v0.6.2';
 boot();
 
 async function boot() {
@@ -596,6 +596,8 @@ async function importOne(file, folder) {
     return 'added';
   } catch (err) {
     console.warn(err);
+    const msg = String((err && (err.name + err.message)) || '');
+    if (/quota|QuotaExceeded|storage/i.test(msg)) return 'quota';
     return 'fail';
   }
 }
@@ -606,18 +608,26 @@ async function importEntries(entries) {
   let added = 0;
   let skipped = 0;
   let failed = 0;
+  let quotaAt = 0;
   let i = 0;
   for (const item of entries) {
     i++;
     if (total > 1) showTransfer(`导入 ${i}/${total} · ${item.file.name}`, i / total);
     const r = await importOne(item.file, item.folder);
     if (r === 'added') added++;
-    else if (r === 'fail') failed++;
+    else if (r === 'quota') {
+      quotaAt = i;
+      break;
+    } else if (r === 'fail') failed++;
     else skipped++;
   }
   hideTransfer();
   renderTracks();
   sendLib();
+  if (quotaAt) {
+    toast(`存储空间不足，导入到第 ${quotaAt} 个文件就停了（已存入 ${added} 首）`, 8000);
+    return;
+  }
   if (total > 1) {
     const parts = [`新增 ${added} 首`];
     if (skipped) parts.push(`跳过 ${skipped} 首`);
@@ -656,39 +666,83 @@ async function importZipFile(file) {
   const audioEntries = zip.entries.filter((e) => AUDIO_RE.test(e.name));
   if (!audioEntries.length) return toast('压缩包里没找到音频文件', 4000);
   const root = commonRoot(zip.entries.map((e) => e.name));
-  if (file.size > 600 * 1024 * 1024) {
+
+  // 先算一下解压后要占多少空间，跟设备剩余空间比一比
+  const need = audioEntries.reduce((sum, e) => sum + (e.usize || e.csize || 0), 0);
+  let free = null;
+  try {
+    if (navigator.storage && navigator.storage.estimate) {
+      const est = await navigator.storage.estimate();
+      free = (est.quota || 0) - (est.usage || 0);
+    }
+  } catch {}
+  if (free != null && need > free) {
+    toast(
+      `这个包解压后约 ${humanSize(need)}，设备只剩约 ${humanSize(free)} 可用，可能存不下`,
+      6000
+    );
+  } else if (file.size > 600 * 1024 * 1024) {
     toast(`这个包 ${humanSize(file.size)}，边解压边导入，需要点时间`, 5000);
   }
 
   let added = 0;
   let dup = 0;
-  let failed = 0;
+  let badZip = 0; // 解压失败
+  let badStore = 0; // 存不下（其他原因）
+  let quotaAt = 0; // 存储满时停在第几首
+  let firstErr = '';
   let done = 0;
   // 一条一条处理：解压一条就存一条，立刻释放，避免整包占内存
   for (const entry of audioEntries) {
     done++;
     showTransfer(`解压导入 ${done}/${audioEntries.length}`, done / audioEntries.length);
+    let blob;
     try {
-      const blob = await readZipEntry(zip, entry);
+      blob = await readZipEntry(zip, entry);
+    } catch (err) {
+      badZip++;
+      if (!firstErr) firstErr = err.message || String(err);
+      console.warn('解压失败', entry.name, err);
+      continue;
+    }
+    try {
       const name = entry.name.split('/').pop();
       const f = new File([blob], name, { type: mimeOf(name) });
       const r = await importOne(f, folderOf(entry.name, root));
       if (r === 'added') added++;
       else if (r === 'dup') dup++;
-      else if (r === 'skip') continue;
-      else failed++;
+      else if (r === 'quota') {
+        quotaAt = done;
+        break; // 空间不够就别再试了，再试也是白试
+      } else if (r === 'fail') {
+        badStore++;
+        if (!firstErr) firstErr = '保存失败';
+      }
     } catch (err) {
-      failed++;
-      console.warn('解压失败', entry.name, err);
+      badStore++;
+      if (!firstErr) firstErr = err.message || String(err);
     }
   }
   hideTransfer();
   renderTracks();
   sendLib();
-  const parts = [`新增 ${added} 首`];
+
+  if (quotaAt) {
+    toast(
+      `存储空间不足，导入到第 ${quotaAt} 首就停了（已存入 ${added} 首）。` +
+        `请先删掉一些歌，或把这个包拆小分批导入`,
+      9000
+    );
+    return;
+  }
+  const parts = [];
+  if (added) parts.push(`新增 ${added} 首`);
   if (dup) parts.push(`已有 ${dup} 首`);
-  if (failed) parts.push(`失败 ${failed} 首`);
-  toast(`压缩包导入完成：${parts.join('，')}`, 5000);
+  if (badZip) parts.push(`解压失败 ${badZip} 首`);
+  if (badStore) parts.push(`存不下 ${badStore} 首`);
+  if (!parts.length) parts.push('没有变化');
+  console.log('压缩包导入结果', { added, dup, badZip, badStore, firstErr });
+  toast(`压缩包导入：${parts.join('，')}${firstErr ? `（${firstErr}）` : ''}`, 9000);
 }
 
 function onWant(hash) {
@@ -1289,7 +1343,21 @@ function updateSettingsView() {
   if (!box) return;
   const total = [...S.tracks.values()].reduce((a, t) => a + (t.size || 0), 0);
   const lib = $('#statLib');
-  if (lib) lib.textContent = `${S.tracks.size} 首 · ${humanSize(total)}`;
+  if (lib) {
+    lib.textContent = `${S.tracks.size} 首 · ${humanSize(total)}`;
+    // 顺便把设备剩余空间也报出来，导入前心里有数
+    try {
+      navigator.storage
+        .estimate()
+        .then((est) => {
+          const free = (est.quota || 0) - (est.usage || 0);
+          if (free > 0) {
+            lib.textContent = `${S.tracks.size} 首 · ${humanSize(total)} · 可用 ${humanSize(free)}`;
+          }
+        })
+        .catch(() => {});
+    } catch {}
+  }
   const today = dayStats();
   if ($('#statToday')) $('#statToday').textContent = `${today.songs} 首 · ${fmtDur(today.seconds)}`;
   if ($('#statTotal')) $('#statTotal').textContent = `${S.stats.songs} 首 · ${fmtDur(S.stats.seconds)}`;
