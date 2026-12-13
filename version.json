@@ -1,6 +1,6 @@
 {
     "apk":  "./download/listen-together.apk",
-    "version":  "v0.8.3",
-    "size":  206832,
-    "note":  "老设备解压兜底：内置解压器，压缩包导入不再依赖硬件支持"
+    "version":  "v0.9.0",
+    "size":  210996,
+    "note":  "歌曲封面：从 mp3/m4a 里读出专辑图，曲库列表、播放器和沉浸模式都会显示"
 }
