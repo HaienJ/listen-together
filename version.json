@@ -1,6 +1,6 @@
 {
     "apk":  "./download/listen-together.apk",
-    "version":  "v0.8.2",
-    "size":  198557,
-    "note":  "App 内检查更新修好了；更新提示会显示这次改了什么"
+    "version":  "v0.8.3",
+    "size":  206832,
+    "note":  "老设备解压兜底：内置解压器，压缩包导入不再依赖硬件支持"
 }
