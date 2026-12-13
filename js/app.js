@@ -1,10 +1,10 @@
-import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js?v=v0.8.0';
-import { Peer } from './peer.js?v=v0.8.0';
-import { MqttLink } from './signaling.js?v=v0.8.0';
-import * as store from './store.js?v=v0.8.0';
-import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js?v=v0.8.0';
-import { sendFile, parseFrame } from './transfer.js?v=v0.8.0';
-import { readZipDirectory, readZipEntry, commonRoot, folderOf } from './zip.js?v=v0.8.0';
+import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js?v=v0.8.1';
+import { Peer } from './peer.js?v=v0.8.1';
+import { MqttLink } from './signaling.js?v=v0.8.1';
+import * as store from './store.js?v=v0.8.1';
+import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js?v=v0.8.1';
+import { sendFile, parseFrame } from './transfer.js?v=v0.8.1';
+import { readZipDirectory, readZipEntry, commonRoot, folderOf } from './zip.js?v=v0.8.1';
 
 /* ------------------------------------------------------------------ 状态 */
 const S = {
@@ -82,7 +82,7 @@ const S = {
 };
 
 /* ------------------------------------------------------------------ 启动 */
-const VERSION = 'v0.8.0';
+const VERSION = 'v0.8.1';
 boot();
 
 /** 申请「持久化存储」：否则系统在空间紧张时可能把整个曲库清掉 */
@@ -159,6 +159,14 @@ function isInApp() {
   return /ListenTogetherApp/.test(navigator.userAgent);
 }
 
+/** App 里的页面挂在 https://localhost，相对路径取不到线上文件，更新信息必须走绝对地址 */
+const SITE_BASE = 'https://haienj.github.io/listen-together/';
+
+function updateInfoUrl() {
+  const rel = `version.json?t=${Date.now()}`;
+  return isInApp() ? SITE_BASE + rel : `./${rel}`;
+}
+
 /** 需要系统接管的事（下载安装包、开外部链接）：App 里交给原生，网页里直接跳 */
 function openExternal(url) {
   try {
@@ -177,16 +185,24 @@ async function checkApkUpdate(manual) {
     return;
   }
   try {
-    const res = await fetch(`./version.json?t=${Date.now()}`, { cache: 'no-store' });
-    if (!res.ok) throw new Error('还没发布更新包');
-    const info = await res.json();
+    const res = await fetch(updateInfoUrl(), { cache: 'no-store' });
+    const ctype = (res.headers.get('content-type') || '').toLowerCase();
+    if (!res.ok || !ctype.includes('json')) {
+      throw new Error('没找到 version.json（发版时忘了传？）');
+    }
+    let info;
+    try {
+      info = await res.json();
+    } catch {
+      throw new Error('version.json 内容不是合法 JSON');
+    }
     const remote = String(info.version || '').trim();
-    if (!remote) throw new Error('版本文件内容不对');
+    if (!remote) throw new Error('version.json 里没有 version 字段');
     if (remote === VERSION) {
       if (manual) toast(`已经是最新版（${VERSION}）`);
       return;
     }
-    const url = new URL(info.apk || './download/listen-together.apk', location.href).href;
+    const url = new URL(info.apk || './download/listen-together.apk', SITE_BASE).href;
     S.apkUrl = url;
     const bar = $('#updateBar');
     const text = $('#updateText');
@@ -198,7 +214,7 @@ async function checkApkUpdate(manual) {
     }
     if (manual) toast(`发现新版本 ${remote}，点底部按钮下载并安装`, 6000);
   } catch (err) {
-    if (manual) toast('检查更新失败：' + (err.message || err), 5000);
+    if (manual) toast('检查更新失败：' + (err.message || err), 6000);
   }
 }
 
