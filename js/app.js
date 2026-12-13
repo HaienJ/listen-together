@@ -1,10 +1,10 @@
-import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js?v=v0.6.2';
-import { Peer } from './peer.js?v=v0.6.2';
-import { MqttLink } from './signaling.js?v=v0.6.2';
-import * as store from './store.js?v=v0.6.2';
-import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js?v=v0.6.2';
-import { sendFile, parseFrame } from './transfer.js?v=v0.6.2';
-import { readZipDirectory, readZipEntry, commonRoot, folderOf } from './zip.js?v=v0.6.2';
+import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js?v=v0.7.1';
+import { Peer } from './peer.js?v=v0.7.1';
+import { MqttLink } from './signaling.js?v=v0.7.1';
+import * as store from './store.js?v=v0.7.1';
+import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js?v=v0.7.1';
+import { sendFile, parseFrame } from './transfer.js?v=v0.7.1';
+import { readZipDirectory, readZipEntry, commonRoot, folderOf } from './zip.js?v=v0.7.1';
 
 /* ------------------------------------------------------------------ 状态 */
 const S = {
@@ -57,6 +57,7 @@ const S = {
   camOn: false,
   facing: 'user',   // user=前置 environment=后置
   flipping: false,  // 正在切换摄像头
+  miniPos: { x: null, y: null }, // 视频小窗位置（拖动后记住）
   pendingVideo: false,  // 对方邀请的是不是视频通话
   callStream: null,
   callSender: null,
@@ -80,8 +81,24 @@ const S = {
 };
 
 /* ------------------------------------------------------------------ 启动 */
-const VERSION = 'v0.6.2';
+const VERSION = 'v0.7.1';
 boot();
+
+/** 申请「持久化存储」：否则系统在空间紧张时可能把整个曲库清掉 */
+async function ensurePersistentStorage() {
+  try {
+    if (!navigator.storage || !navigator.storage.persist) return;
+    const already = navigator.storage.persisted ? await navigator.storage.persisted() : false;
+    if (already) {
+      console.log('存储：已持久化');
+      return;
+    }
+    const granted = await navigator.storage.persist();
+    console.log('存储：申请持久化 →', granted ? '成功' : '未授予');
+  } catch (err) {
+    console.log('存储：申请持久化失败', err);
+  }
+}
 
 async function boot() {
   S.audio = $('#audio');
@@ -98,6 +115,7 @@ async function boot() {
   );
 
   restorePrefs();
+  ensurePersistentStorage();
   try {
     S.name = localStorage.getItem('lt-name') || '';
     S.duckEnabled = localStorage.getItem('lt-duck') !== '0';
@@ -130,6 +148,7 @@ async function boot() {
   setStatus('idle', '未连接');
   setInterval(tick, 1000);
   setTimeout(checkUpdate, 3000);
+
 }
 
 /** 启动后问一下服务器上是哪个版本，比自己新就弹提示 */
@@ -377,6 +396,13 @@ function bindPeer(peer) {
     updateCallUI();
     reattachCall(peer);
     if (S.isHost) broadcastQueue();
+    // 重连后自动接着传：先续上没传完的那首，再继续队列
+    if (S.batch && S.batch.paused) {
+      S.batch.paused = false;
+      toast('已重连，继续传歌', 3000);
+      acquireWakeLock();
+      resumeFetch();
+    }
   });
   peer.addEventListener('close', () => {
     if (peer !== S.peer || S.stopped) return;
@@ -403,6 +429,12 @@ function bindPeer(peer) {
 function onPeerDown() {
   S.reconnect += 1;
   endCall(false);
+  // 传输被掐断：把已经收到的部分存起来，重连后接着传
+  if (S.incoming) {
+    S.partial = S.incoming;
+    S.incoming = null;
+  }
+  if (S.batch) S.batch.paused = true;
   setStatus('reconnecting', `连接断开，正在重连（第 ${S.reconnect} 次）`);
   teardownPeer();
   if (S.reconnect > 6) {
@@ -463,7 +495,15 @@ function onControl(msg) {
       break;
     }
     case 'want':
-      onWant(msg.hash);
+      onWant(msg.hash, msg.from || 0);
+      break;
+    case 'busy':
+      // 对方正在传别的，等一会儿再要
+      setTimeout(() => {
+        if (S.peer && S.peer.isOpen && !S.incoming) {
+          S.peer.sendJson({ t: 'want', hash: msg.hash, from: msg.from || 0 });
+        }
+      }, 1200);
       break;
     case 'file-start':
       onFileStart(msg);
@@ -499,7 +539,13 @@ function onControl(msg) {
       if (S.isHost) hostSeek(S.audio.currentTime || 0);
       break;
     case 'no-track':
-      toast('对方那边没有这首歌');
+      if (S.batch) {
+        // 对方那边也没这首（可能已删），跳过继续
+        S.batch.skipped += 1;
+        setTimeout(pumpFetch, 200);
+      } else {
+        toast('对方那边没有这首歌');
+      }
       break;
     case 'queue':
       applyQueue(msg.list, msg.mode, msg.index);
@@ -745,7 +791,7 @@ async function importZipFile(file) {
   toast(`压缩包导入：${parts.join('，')}${firstErr ? `（${firstErr}）` : ''}`, 9000);
 }
 
-function onWant(hash) {
+function onWant(hash, from) {
   if (!S.peer || !S.peer.isOpen) return;
   const t = S.tracks.get(hash);
   if (!t) {
@@ -753,12 +799,22 @@ function onWant(hash) {
     return;
   }
   if (S.sending) {
-    toast('正在传另一首，稍等');
+    // 对端会等不到就一直重试，这里明确回一句
+    S.peer.sendJson({ t: 'busy', hash });
     return;
   }
-  S.sending = { hash };
-  showTransfer(`正在发送 ${t.name}`, 0);
-  sendFile(S.peer, t.blob, t, (p) => setTransfer(p, `发送中 ${t.name} ${Math.round(p * 100)}%`))
+  const CHUNK = 64 * 1024;
+  const start = Math.max(0, Math.floor((from || 0) / CHUNK) * CHUNK);
+  S.sending = { hash, from: start };
+  const label = start ? `续传 ${t.name}（从 ${humanSize(start)} 起）` : `正在发送 ${t.name}`;
+  showTransfer(label, 0);
+  sendFile(
+    S.peer,
+    t.blob,
+    t,
+    (p) => setTransfer(p, `发送中 ${t.name} ${Math.round(p * 100)}%`),
+    start
+  )
     .then(() => toast('发送完成'))
     .catch((err) => toast('发送失败：' + (err.message || err)))
     .finally(() => {
@@ -768,15 +824,22 @@ function onWant(hash) {
 }
 
 function onFileStart(msg) {
+  const from = msg.from || 0;
+  // 断点续传：同一首、且对方确实从中间开始发，就接着拼
+  const partial = S.partial && S.partial.hash === msg.hash && from > 0 ? S.partial : null;
   S.incoming = {
     hash: msg.hash,
     name: msg.name,
     size: msg.size || 0,
     mime: msg.mime || 'audio/mpeg',
-    chunks: [],
-    received: 0,
+    chunks: partial ? partial.chunks : [],
+    received: partial ? partial.received : 0,
   };
-  showTransfer(`正在接收 ${msg.name}`, 0);
+  S.partial = null;
+  const tip = partial
+    ? `续传 ${msg.name}（已有 ${humanSize(partial.received)}）`
+    : `正在接收 ${msg.name}`;
+  showTransfer(tip, 0);
 }
 
 function onBinary(bytes) {
@@ -786,18 +849,31 @@ function onBinary(bytes) {
   if (!frame) return;
   inc.chunks.push(frame.data);
   inc.received += frame.data.byteLength;
+
+  const b = S.batch;
+  if (b) {
+    // 每 250ms 刷一次，别让文件块把界面刷爆
+    const now = Date.now();
+    if (!b.lastPaint || now - b.lastPaint > 250) {
+      b.lastPaint = now;
+      const p = Math.min(1, (b.bytesDone + inc.received) / Math.max(1, b.bytesTotal));
+      setTransfer(p, batchSummary());
+    }
+    return;
+  }
   const p = inc.size ? Math.min(1, inc.received / inc.size) : 0;
-  const batch = S.fetchTotal ? `批量 ${S.fetchDone + 1}/${S.fetchTotal} · ` : '';
-  setTransfer(p, `${batch}${inc.name} ${Math.round(p * 100)}%`);
+  setTransfer(p, `接收中 ${inc.name} ${Math.round(p * 100)}%`);
 }
 
 async function onFileEnd() {
   const inc = S.incoming;
   if (!inc) return;
   S.incoming = null;
-  if (S.fetchTotal > 0) {
-    S.fetchDone += 1;
-    setTransfer(1, `批量下载 ${S.fetchDone}/${S.fetchTotal}`);
+  const b = S.batch;
+  if (b) {
+    b.done += 1;
+    b.bytesDone += inc.size || 0;
+    setTransfer(1, batchSummary());
   } else {
     hideTransfer();
   }
@@ -805,7 +881,18 @@ async function onFileEnd() {
   const blob = new Blob(inc.chunks, { type: inc.mime });
   const id = await fileId(blob);
   if (id !== inc.hash) {
-    toast('文件校验没对上，请重传一次');
+    // 校验没过：批量里自动重试一次，再失败就跳过
+    if (b && !b.retried.has(inc.hash)) {
+      b.retried.add(inc.hash);
+      b.done -= 1; // 这次不算完成
+      b.bytesDone -= inc.size || 0;
+      S.fetchQueue.unshift(inc.hash);
+      toast(`${inc.name} 校验没对上，重试一次`, 3000);
+    } else {
+      if (b) b.skipped += 1;
+      toast(`${inc.name} 校验失败，已跳过`, 3000);
+    }
+    setTimeout(pumpFetch, 300);
     return;
   }
   const duration = await probeDuration(blob);
@@ -1708,33 +1795,169 @@ function requestPrev() {
 }
 
 /* ------------------------------------------------------------------ 一键全部下载 */
+
+/* 传歌时保持屏幕常亮：手机息屏后页面会被系统冻住，传输就断了 */
+let wakeLock = null;
+async function acquireWakeLock() {
+  try {
+    if (!navigator.wakeLock || wakeLock) return;
+    wakeLock = await navigator.wakeLock.request('screen');
+    wakeLock.addEventListener('release', () => {
+      wakeLock = null;
+    });
+    console.log('屏幕保持常亮：已开启');
+  } catch (err) {
+    console.log('屏幕常亮申请失败', err && err.name);
+  }
+}
+function releaseWakeLock() {
+  try {
+    if (wakeLock) wakeLock.release();
+  } catch {}
+  wakeLock = null;
+}
+
 function fetchAll() {
   if (!S.peer || !S.peer.isOpen) return toast('还没连上对方');
   const missing = [...S.peerTracks.keys()].filter((h) => !S.tracks.has(h));
   if (!missing.length) return toast('对方的歌你都已经有了');
+  const bytesTotal = missing.reduce((sum, h) => {
+    const t = S.peerTracks.get(h);
+    return sum + (t && t.size ? t.size : 0);
+  }, 0);
   S.fetchQueue = missing;
-  S.fetchTotal = missing.length;
-  S.fetchDone = 0;
-  toast(`开始接收 ${missing.length} 首`);
+  S.batch = {
+    total: missing.length,
+    done: 0,
+    bytesTotal,
+    bytesDone: 0,
+    t0: Date.now(),
+    cancelled: false,
+    skipped: 0,
+    retried: new Set(),
+    lastPaint: 0,
+  };
+  const btn = $('#btnCancelFetch');
+  if (btn) btn.hidden = false;
+  acquireWakeLock();
+  toast(`开始接收 ${missing.length} 首，共 ${humanSize(bytesTotal)}`, 4000);
+  if (missing.length > 30) {
+    setTimeout(
+      () =>
+        toast('歌很多，传起来要一段时间。如果能拿到同一个压缩包，两边各自导入会快得多', 7000),
+      4500
+    );
+  }
   pumpFetch();
 }
 
+/** 重连后：先续上没传完的那首，再继续队列 */
+function resumeFetch() {
+  const p = S.partial;
+  if (p && S.peer && S.peer.isOpen) {
+    S.peer.sendJson({ t: 'want', hash: p.hash, from: p.received });
+    const pct = Math.min(1, p.received / Math.max(1, p.size));
+    showTransfer(`续传 ${p.name}`, pct);
+    return;
+  }
+  pumpFetch();
+}
+
+/** 批量传输的一行摘要：第几首、传了多少、速度、还要多久 */
+function batchSummary() {
+  const b = S.batch;
+  if (!b) return '';
+  const secs = Math.max(1, (Date.now() - b.t0) / 1000);
+  const speed = b.bytesDone / secs;
+  let eta = '';
+  if (speed > 20480 && b.bytesTotal > b.bytesDone) {
+    eta = ` · 剩 ${fmtEta((b.bytesTotal - b.bytesDone) / speed)}`;
+  }
+  return `${b.done}/${b.total} · ${humanSize(b.bytesDone)}/${humanSize(b.bytesTotal)} · ${fmtSpeed(speed)}${eta}`;
+}
+
+function fmtSpeed(bytesPerSec) {
+  if (bytesPerSec >= 1048576) return `${(bytesPerSec / 1048576).toFixed(1)}MB/s`;
+  return `${Math.max(0, Math.round(bytesPerSec / 1024))}KB/s`;
+}
+
+function fmtEta(secs) {
+  if (!isFinite(secs) || secs <= 0) return '—';
+  if (secs < 60) return '不到 1 分钟';
+  if (secs < 3600) return `${Math.round(secs / 60)} 分钟`;
+  return `${(secs / 3600).toFixed(1)} 小时`;
+}
+
 function pumpFetch() {
+  const b = S.batch;
+  if (b && b.cancelled) return finishBatch('已取消');
   if (!S.fetchQueue.length) {
-    if (S.fetchTotal) {
-      toast(`全部下载完成：${S.fetchTotal} 首`, 4000);
-      S.fetchTotal = 0;
-      S.fetchDone = 0;
-      hideTransfer();
-    }
+    if (b) finishBatch('全部下载完成');
     return;
   }
   if (S.incoming || S.sending) return;
   const hash = S.fetchQueue.shift();
   if (S.tracks.has(hash)) return pumpFetch();
-  if (!S.peer || !S.peer.isOpen) return;
-  S.peer.sendJson({ t: 'want', hash });
-  showTransfer(`批量下载 ${S.fetchDone}/${S.fetchTotal}`, 0);
+  if (!S.peer || !S.peer.isOpen) {
+    // 保持批次不结束，等重连后自动继续
+    if (b) {
+      b.paused = true;
+      if (b.total > 1) setTransfer(1, '已暂停，等待重连…');
+    }
+    return;
+  }
+  const from = S.partial && S.partial.hash === hash ? S.partial.received : 0;
+  S.peer.sendJson({ t: 'want', hash, from });
+  S.wantRetry = 0;
+  armWantWatchdog(hash, from);
+  if (b) {
+    const p = Math.min(1, b.bytesDone / Math.max(1, b.bytesTotal));
+    showTransfer(batchSummary(), p);
+  }
+}
+
+/** 对方迟迟不发（或者回了 busy 丢了），4 秒后自动再要一次，最多 3 次 */
+function armWantWatchdog(hash, from) {
+  clearTimeout(S.wantTimer);
+  S.wantTimer = setTimeout(() => {
+    if (S.incoming || !S.peer || !S.peer.isOpen) return;
+    if (S.wantRetry >= 3) {
+      if (S.batch) S.batch.skipped += 1;
+      toast('这一首对方没响应，跳过', 3000);
+      S.wantRetry = 0;
+      pumpFetch();
+      return;
+    }
+    S.wantRetry += 1;
+    S.peer.sendJson({ t: 'want', hash, from: from || 0 });
+    armWantWatchdog(hash, from);
+  }, 4000);
+}
+
+function finishBatch(reason) {
+  const b = S.batch;
+  hideTransfer();
+  clearTimeout(S.wantTimer);
+  releaseWakeLock();
+  const btn = $('#btnCancelFetch');
+  if (btn) btn.hidden = true;
+  if (!b) return;
+  const parts = [reason];
+  if (b.done) parts.push(`已收 ${b.done} 首`);
+  if (b.skipped) parts.push(`跳过 ${b.skipped} 首`);
+  toast(parts.join('，'), 6000);
+  S.batch = null;
+  S.fetchQueue = [];
+  S.partial = null;
+  S.fetchTotal = 0;
+  S.fetchDone = 0;
+}
+
+function cancelFetch() {
+  if (!S.batch) return;
+  S.batch.cancelled = true;
+  toast('正在停止…');
+  if (!S.incoming) finishBatch('已取消');
 }
 
 /* ------------------------------------------------------------------ 语音通话 */
@@ -2081,13 +2304,79 @@ function showVideoOff(off) {
   hint.hidden = !off;
 }
 
-/** 视频缩成小窗：只占右下角，其余界面照常用 */
+/** 视频缩成小窗：位置可拖动，其余界面照常用 */
 function setMiniVideo(on) {
   const el = $('#videoOverlay');
   if (!el) return;
+  const wasMini = el.classList.contains('mini');
   el.classList.toggle('mini', !!on);
   const restore = $('#btnRestoreVideo');
   if (restore) restore.hidden = !on;
+  if (on) {
+    if (!wasMini) {
+      const x = S.miniPos.x ?? window.innerWidth - 16 - 150;
+      const y = S.miniPos.y ?? window.innerHeight - 22 - 200;
+      placeMini(x, y);
+    }
+  } else {
+    el.style.left = '';
+    el.style.top = '';
+  }
+}
+
+/** 把小窗放到指定位置，并限制在屏幕内 */
+function placeMini(x, y) {
+  const el = $('#videoOverlay');
+  if (!el) return;
+  const w = 150;
+  const h = 200;
+  const m = 8;
+  const maxX = Math.max(m, window.innerWidth - w - m);
+  const maxY = Math.max(m, window.innerHeight - h - m);
+  const nx = Math.min(Math.max(m, x), maxX);
+  const ny = Math.min(Math.max(m, y), maxY);
+  S.miniPos = { x: nx, y: ny };
+  el.style.left = `${nx}px`;
+  el.style.top = `${ny}px`;
+}
+
+/** 小窗拖动：指针事件，点一下（没拖动）就还原成全屏 */
+function bindMiniDrag() {
+  const el = $('#videoOverlay');
+  if (!el) return;
+  let drag = null;
+  el.addEventListener('pointerdown', (e) => {
+    if (!el.classList.contains('mini')) return;
+    if (e.target.closest('#btnRestoreVideo')) return;
+    drag = {
+      px: e.clientX,
+      py: e.clientY,
+      ox: S.miniPos.x ?? 0,
+      oy: S.miniPos.y ?? 0,
+      moved: false,
+    };
+    try {
+      el.setPointerCapture(e.pointerId);
+    } catch {}
+  });
+  el.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    const dx = e.clientX - drag.px;
+    const dy = e.clientY - drag.py;
+    if (Math.abs(dx) > 4 || Math.abs(dy) > 4) drag.moved = true;
+    if (drag.moved) placeMini(drag.ox + dx, drag.oy + dy);
+  });
+  const endDrag = () => {
+    if (!drag) return;
+    const wasTap = !drag.moved;
+    drag = null;
+    if (wasTap && el.classList.contains('mini')) setMiniVideo(false);
+  };
+  el.addEventListener('pointerup', endDrag);
+  el.addEventListener('pointercancel', endDrag);
+  window.addEventListener('resize', () => {
+    if (el.classList.contains('mini')) placeMini(S.miniPos.x ?? 0, S.miniPos.y ?? 0);
+  });
 }
 
 function toggleMute() {
@@ -2115,10 +2404,15 @@ function updateCallUI() {
     : '挂断';
   btn.classList.toggle('primary', S.callMode === 'active');
   if (mute) mute.textContent = S.muted ? '取消静音' : '静音';
-  const cam = $('#btnCamToggle');
-  if (cam) cam.textContent = S.camOn ? '关摄像头' : '开摄像头';
-  const vm = $('#btnVideoMute');
-  if (vm) vm.textContent = S.muted ? '取消静音' : '静音';
+  // 视频界面：圆形按钮的状态与文字
+  const lbCam = $('#lbCam');
+  if (lbCam) lbCam.textContent = S.camOn ? '关摄像头' : '开摄像头';
+  const lbMute = $('#lbMute');
+  if (lbMute) lbMute.textContent = S.muted ? '取消静音' : '静音';
+  const camBtn = $('#btnCamToggle');
+  if (camBtn) camBtn.classList.toggle('off', !S.camOn);
+  const vmBtn = $('#btnVideoMute');
+  if (vmBtn) vmBtn.classList.toggle('off', !!S.muted);
   updateTopbar();
 }
 
@@ -2222,6 +2516,7 @@ function bindUI() {
   $('#btnPrev').addEventListener('click', () => requestPrev());
   $('#btnMode').addEventListener('click', () => cycleMode());
   $('#btnFetchAll').addEventListener('click', () => fetchAll());
+  $('#btnCancelFetch').addEventListener('click', cancelFetch);
   // 保险：任何一次点击都尝试把音频上下文唤醒（iOS 切后台后常会挂起）
   document.addEventListener(
     'click',
@@ -2359,10 +2654,7 @@ function bindUI() {
   $('#btnVideoHangup').addEventListener('click', () => endCall(true));
   $('#btnMiniVideo').addEventListener('click', () => setMiniVideo(true));
   $('#btnRestoreVideo').addEventListener('click', () => setMiniVideo(false));
-  $('#remoteVideo').addEventListener('click', () => {
-    const el = $('#videoOverlay');
-    if (el && el.classList.contains('mini')) setMiniVideo(false);
-  });
+  bindMiniDrag();
   $('#btnDiagClose').addEventListener('click', () => ($('#diag').hidden = true));
   $('#btnResync').addEventListener('click', resync);
 
@@ -2389,6 +2681,16 @@ function bindUI() {
     if (document.hidden && S.isHost && !S.audio.paused) {
       hostPause();
       toast('你切走了，已同步暂停', 3000);
+    }
+    // 批量传歌时切后台，系统可能把页面冻住导致传输中断
+    if (document.hidden && S.batch && !S.batch.warned) {
+      S.batch.warned = true;
+      toast('切到后台可能会中断传歌，建议留在当前页面', 5000);
+    }
+    // 回到前台：重新申请常亮，继续传
+    if (!document.hidden && S.batch) {
+      acquireWakeLock();
+      if (!S.incoming && S.peer && S.peer.isOpen) resumeFetch();
     }
   });
   // 记录“音频被系统打断”的次数：如果它一直涨，说明卡顿来自设备/解码，不是同步逻辑
