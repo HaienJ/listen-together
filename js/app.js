@@ -1,10 +1,10 @@
-import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js?v=v0.7.2';
-import { Peer } from './peer.js?v=v0.7.2';
-import { MqttLink } from './signaling.js?v=v0.7.2';
-import * as store from './store.js?v=v0.7.2';
-import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js?v=v0.7.2';
-import { sendFile, parseFrame } from './transfer.js?v=v0.7.2';
-import { readZipDirectory, readZipEntry, commonRoot, folderOf } from './zip.js?v=v0.7.2';
+import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js?v=v0.8.0';
+import { Peer } from './peer.js?v=v0.8.0';
+import { MqttLink } from './signaling.js?v=v0.8.0';
+import * as store from './store.js?v=v0.8.0';
+import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js?v=v0.8.0';
+import { sendFile, parseFrame } from './transfer.js?v=v0.8.0';
+import { readZipDirectory, readZipEntry, commonRoot, folderOf } from './zip.js?v=v0.8.0';
 
 /* ------------------------------------------------------------------ 状态 */
 const S = {
@@ -82,7 +82,7 @@ const S = {
 };
 
 /* ------------------------------------------------------------------ 启动 */
-const VERSION = 'v0.7.2';
+const VERSION = 'v0.8.0';
 boot();
 
 /** 申请「持久化存储」：否则系统在空间紧张时可能把整个曲库清掉 */
@@ -154,23 +154,76 @@ async function boot() {
 
 }
 
+/** 是不是跑在 APK 壳里（壳会给 UA 加标记） */
+function isInApp() {
+  return /ListenTogetherApp/.test(navigator.userAgent);
+}
+
+/** 需要系统接管的事（下载安装包、开外部链接）：App 里交给原生，网页里直接跳 */
+function openExternal(url) {
+  try {
+    if (window.LTNative && window.LTNative.openExternal) {
+      window.LTNative.openExternal(url);
+      return;
+    }
+  } catch {}
+  location.href = url;
+}
+
+/** 检查有没有新的 APK。网页版不需要——刷新页面就是最新 */
+async function checkApkUpdate(manual) {
+  if (!isInApp()) {
+    if (manual) toast('网页版刷新页面就是最新，不需要更新包', 4000);
+    return;
+  }
+  try {
+    const res = await fetch(`./version.json?t=${Date.now()}`, { cache: 'no-store' });
+    if (!res.ok) throw new Error('还没发布更新包');
+    const info = await res.json();
+    const remote = String(info.version || '').trim();
+    if (!remote) throw new Error('版本文件内容不对');
+    if (remote === VERSION) {
+      if (manual) toast(`已经是最新版（${VERSION}）`);
+      return;
+    }
+    const url = new URL(info.apk || './download/listen-together.apk', location.href).href;
+    S.apkUrl = url;
+    const bar = $('#updateBar');
+    const text = $('#updateText');
+    const btn = $('#btnReload');
+    if (bar && text) {
+      text.textContent = `新版本 ${remote} 可下载`;
+      if (btn) btn.textContent = '下载更新';
+      bar.hidden = false;
+    }
+    if (manual) toast(`发现新版本 ${remote}，点底部按钮下载并安装`, 6000);
+  } catch (err) {
+    if (manual) toast('检查更新失败：' + (err.message || err), 5000);
+  }
+}
+
 /** 启动后问一下服务器上是哪个版本，比自己新就弹提示 */
 async function checkUpdate() {
   try {
     const res = await fetch(`./index.html?t=${Date.now()}`, { cache: 'no-store' });
-    if (!res.ok) return;
-    const html = await res.text();
-    const m = html.match(/name="app-version"\s+content="([^"]+)"/);
-    const remote = m ? m[1].trim() : '';
-    if (!remote || remote === VERSION) return;
-    const bar = $('#updateBar');
-    const text = $('#updateText');
-    if (!bar) return;
-    text.textContent = `有新版本 ${remote}`;
-    bar.hidden = false;
+    if (res.ok) {
+      const html = await res.text();
+      const m = html.match(/name="app-version"\s+content="([^"]+)"/);
+      const remote = m ? m[1].trim() : '';
+      if (remote && remote !== VERSION) {
+        const bar = $('#updateBar');
+        const text = $('#updateText');
+        if (bar && text) {
+          text.textContent = `有新版本 ${remote}`;
+          bar.hidden = false;
+        }
+      }
+    }
   } catch {
     // 离线或网络不通，静默跳过
   }
+  // App 里再顺便看看有没有新的安装包
+  checkApkUpdate(false);
 }
 
 /* ------------------------------------------------------------------ 工具 */
@@ -562,6 +615,20 @@ function onControl(msg) {
         renderQueue();
         broadcastQueue();
         toast(`对方把 ${r.added} 首加进了播放列表`, 3000);
+      }
+      break;
+    case 'q-next-add':
+      if (S.isHost) {
+        queueInsertNext(msg.hash);
+        toast('对方把一首歌排到了下一首', 2500);
+      }
+      break;
+    case 'q-reorder':
+      if (S.isHost && Array.isArray(msg.list) && msg.list.length === S.queue.length) {
+        const curHash = S.queue[S.queueIndex];
+        S.queue = msg.list.slice();
+        S.queueIndex = Math.max(0, S.queue.indexOf(curHash));
+        broadcastQueue();
       }
       break;
     case 'q-del':
@@ -1456,6 +1523,14 @@ function updateSettingsView() {
         .catch(() => {});
     } catch {}
   }
+  const dupEl = $('#statDup');
+  const verEl = $('#statVer');
+  if (verEl) verEl.textContent = VERSION + (isInApp() ? ' · App' : ' · 网页');
+  if (dupEl) {
+    const groups = findDuplicates();
+    const extra = groups.reduce((n, g) => n + g.length - 1, 0);
+    dupEl.textContent = extra ? `${groups.length} 组，多出 ${extra} 首` : '没有';
+  }
   const today = dayStats();
   if ($('#statToday')) $('#statToday').textContent = `${today.songs} 首 · ${fmtDur(today.seconds)}`;
   if ($('#statTotal')) $('#statTotal').textContent = `${S.stats.songs} 首 · ${fmtDur(S.stats.seconds)}`;
@@ -1684,6 +1759,7 @@ function renderQueue() {
     .map(
       (h, i) => `
       <div class="row ${i === S.queueIndex ? 'on' : ''}" data-hash="${h}" data-idx="${i}">
+        <span class="drag-handle" title="拖动调整顺序">≡</span>
         <span class="idx">${i + 1}</span>
         <div class="row-main"><div class="row-title">${escapeHtml(trackName(h))}</div></div>
         <button class="btn small ghost" data-act="q-del">✕</button>
@@ -1694,6 +1770,63 @@ function renderQueue() {
   if (hint) hint.textContent = S.queue.length ? `${S.queue.length} 首 · ${MODE_LABEL[S.queueMode]}` : '空';
   const modeBtn = $('#btnMode');
   if (modeBtn) modeBtn.textContent = MODE_LABEL[S.queueMode];
+}
+
+/** 拖动结束后：按 DOM 里的新顺序重建队列 */
+function commitQueueOrder(list) {
+  const order = [...list.querySelectorAll('.row')].map((r) => r.dataset.hash);
+  if (order.length !== S.queue.length) return;
+  if (!S.isHost && S.peer && S.peer.isOpen) {
+    S.peer.sendJson({ t: 'q-reorder', list: order });
+    return;
+  }
+  const curHash = S.queue[S.queueIndex];
+  S.queue = order;
+  S.queueIndex = Math.max(0, order.indexOf(curHash));
+  broadcastQueue();
+  toast('顺序已更新', 1600);
+}
+
+/** 指针落在哪一行之前（用于插入） */
+function rowAfter(list, y) {
+  const rows = [...list.querySelectorAll('.row')];
+  for (const r of rows) {
+    const box = r.getBoundingClientRect();
+    if (y < box.top + box.height / 2) return r;
+  }
+  return null;
+}
+
+/** 播放列表拖动排序（指针事件，手机和电脑都能用） */
+function bindQueueDrag() {
+  const list = $('#queueList');
+  if (!list) return;
+  let row = null;
+  list.addEventListener('pointerdown', (e) => {
+    const handle = e.target.closest('.drag-handle');
+    if (!handle) return;
+    row = handle.closest('.row');
+    if (!row) return;
+    row.classList.add('dragging');
+    try {
+      handle.setPointerCapture(e.pointerId);
+    } catch {}
+    e.preventDefault();
+  });
+  document.addEventListener('pointermove', (e) => {
+    if (!row) return;
+    const after = rowAfter(list, e.clientY);
+    if (!after) list.appendChild(row);
+    else if (after !== row) list.insertBefore(row, after);
+  });
+  const drop = () => {
+    if (!row) return;
+    row.classList.remove('dragging');
+    row = null;
+    commitQueueOrder(list);
+  };
+  document.addEventListener('pointerup', drop);
+  document.addEventListener('pointercancel', drop);
 }
 
 function broadcastQueue() {
@@ -1806,8 +1939,23 @@ function addToQueue(hash) {
   toast('已加入播放列表');
 }
 
-function removeFromQueue(hash) {
+/** 排到下一首（插到当前播放项后面），已经在列表里就先挪过去 */
+function queueInsertNext(hash) {
   if (!S.isHost && S.peer && S.peer.isOpen) {
+    S.peer.sendJson({ t: 'q-next-add', hash });
+    return;
+  }
+  if (!S.tracks.has(hash)) return toast('这首歌不在你本地');
+  const at = S.queue.indexOf(hash);
+  if (at >= 0) S.queue.splice(at, 1);
+  const insertAt = Math.max(0, S.queueIndex) + 1;
+  S.queue.splice(insertAt, 0, hash);
+  if (S.queueIndex < 0) S.queueIndex = 0;
+  broadcastQueue();
+  toast('已排到下一首');
+}
+
+function removeFromQueue(hash) {  if (!S.isHost && S.peer && S.peer.isOpen) {
     S.peer.sendJson({ t: 'q-del', hash });
     return;
   }
@@ -2563,6 +2711,10 @@ function bindUI() {
       addToQueue(hash);
       return;
     }
+    if (btn && btn.dataset.act === 'next') {
+      queueInsertNext(hash);
+      return;
+    }
     playTrack(hash);
   });
 
@@ -2591,6 +2743,7 @@ function bindUI() {
   $('#btnFetchAll').addEventListener('click', () => fetchAll());
   $('#btnCancelFetch').addEventListener('click', cancelFetch);
   $('#btnAddAll').addEventListener('click', addAllToQueue);
+  bindQueueDrag();
 
   // 曲库搜索：点放大镜展开输入框
   $('#btnLibSearch').addEventListener('click', () => {
@@ -2646,13 +2799,20 @@ function bindUI() {
     if (e.key === 'Escape') closeImmerse();
   });
   $('#btnReload').addEventListener('click', () => {
-    // 带一个时间参数，绕开 GitHub Pages 的 10 分钟缓存
+    // App 里有新安装包：交给系统浏览器下载，下完点安装即可
+    if (S.apkUrl) {
+      openExternal(S.apkUrl);
+      toast('已交给浏览器下载，下载完点「安装」就行', 7000);
+      return;
+    }
     location.href = `./?t=${Date.now()}`;
   });
+  $('#btnCheckUpdate').addEventListener('click', () => checkApkUpdate(true));
   $('#btnUpdateClose').addEventListener('click', () => ($('#updateBar').hidden = true));
   $('#btnSaveName').addEventListener('click', saveName);
   $('#btnExportChat').addEventListener('click', exportChat);
   $('#btnClearLib').addEventListener('click', clearLibrary);
+  $('#btnDedup').addEventListener('click', cleanupDuplicates);
   $('#optDuck').addEventListener('change', (e) => {
     S.duckEnabled = !!e.target.checked;
     try {
@@ -2825,6 +2985,7 @@ function trackRowHtml(t) {
           <div class="row-sub">${humanSize(t.size)} · ${fmtTime(t.duration || 0)}</div>
         </div>
         <button class="btn small" data-act="play">播放</button>
+        <button class="btn small ghost" data-act="next" title="下一首播放">⏭</button>
         <button class="btn small ghost" data-act="add" title="加入播放列表">＋</button>
         <button class="btn small ghost" data-act="del" title="从本地删除">✕</button>
       </div>`;
@@ -3022,6 +3183,13 @@ async function deleteTrack(hash) {
   const t = S.tracks.get(hash);
   if (!t) return;
   if (!confirm(`删除本地文件「${t.name}」？`)) return;
+  await removeTrackSilently(hash);
+  renderTracks();
+  sendLib();
+}
+
+/** 不弹确认的删除（清理重复时用） */
+async function removeTrackSilently(hash) {
   S.tracks.delete(hash);
   try {
     await store.deleteTrack(hash);
@@ -3032,8 +3200,61 @@ async function deleteTrack(hash) {
     S.currentHash = '';
     renderNow(null);
   }
+  const qi = S.queue.indexOf(hash);
+  if (qi >= 0) {
+    S.queue.splice(qi, 1);
+    if (S.queueIndex >= S.queue.length) S.queueIndex = S.queue.length - 1;
+    renderQueue();
+  }
+}
+
+/** 判断是不是同一首歌：去扩展名、去结尾的 (2) 副本标记、忽略大小写和空白 */
+function normName(name) {
+  return String(name || '')
+    .replace(/\.[a-z0-9]{1,5}$/i, '')
+    .replace(/\s*[（(]\d+[)）]\s*$/, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+/** 找出同名但内容不同的歌（多半是不同码率或重复导入） */
+function findDuplicates() {
+  const map = new Map();
+  for (const t of S.tracks.values()) {
+    const key = normName(t.name);
+    if (!key) continue;
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(t);
+  }
+  return [...map.values()].filter((g) => g.length > 1);
+}
+
+async function cleanupDuplicates() {
+  const groups = findDuplicates();
+  if (!groups.length) return toast('没发现重复歌曲');
+  const extra = groups.reduce((n, g) => n + g.length - 1, 0);
+  if (
+    !confirm(
+      `发现 ${groups.length} 组重复，共多出 ${extra} 首。\n每组保留体积最大（音质最好）的一份，其余删除？`
+    )
+  ) {
+    return;
+  }
+  let removed = 0;
+  for (const group of groups) {
+    const keep = group.slice().sort((a, b) => (b.size || 0) - (a.size || 0))[0];
+    for (const t of group) {
+      if (t.hash === keep.hash) continue;
+      await removeTrackSilently(t.hash);
+      removed += 1;
+    }
+  }
   renderTracks();
   sendLib();
+  broadcastQueue();
+  updateSettingsView();
+  toast(`已清理 ${removed} 首重复歌曲`, 4000);
 }
 
 function showTransfer(text, p) {
