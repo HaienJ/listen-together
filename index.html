@@ -5,12 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>一起听</title>
 <meta name="theme-color" content="#0b1220" />
-<meta name="app-version" content="v0.7.1" />
+<meta name="app-version" content="v0.7.2" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <meta name="apple-mobile-web-app-title" content="一起听" />
 <link rel="manifest" href="./manifest.webmanifest" />
-<link rel="stylesheet" href="./css/style.css?v=v0.7.1" />
+<link rel="stylesheet" href="./css/style.css?v=v0.7.2" />
 </head>
 <body>
 
@@ -35,11 +35,14 @@
     <div class="panel-head">
       <h2>我的曲库</h2>
       <div class="head-actions">
+        <button id="btnLibSearch" class="btn small ghost" title="搜索曲库">🔍</button>
         <label class="btn small">导入<input id="fileInput" type="file" accept="audio/*" multiple hidden /></label>
         <label class="btn small">文件夹<input id="folderInput" type="file" webkitdirectory multiple hidden /></label>
         <label class="btn small">压缩包<input id="zipInput" type="file" accept=".zip,application/zip" hidden /></label>
+        <button id="btnAddAll" class="btn small ghost" title="把曲库里的歌全部加入播放列表">全部加入</button>
       </div>
     </div>
+    <input id="libSearch" class="field lib-search" placeholder="搜索歌名或分类…" hidden />
     <div id="trackList" class="list"></div>
 
     <div class="panel-head sub">
