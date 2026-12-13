@@ -1,11 +1,11 @@
-import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js?v=v0.9.0';
-import { Peer } from './peer.js?v=v0.9.0';
-import { MqttLink } from './signaling.js?v=v0.9.0';
-import * as store from './store.js?v=v0.9.0';
-import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js?v=v0.9.0';
-import { sendFile, parseFrame } from './transfer.js?v=v0.9.0';
-import { readZipDirectory, readZipEntry, commonRoot, folderOf } from './zip.js?v=v0.9.0';
-import { extractCoverBlob } from './cover.js?v=v0.9.0';
+import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js?v=v0.9.1';
+import { Peer } from './peer.js?v=v0.9.1';
+import { MqttLink } from './signaling.js?v=v0.9.1';
+import * as store from './store.js?v=v0.9.1';
+import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js?v=v0.9.1';
+import { sendFile, parseFrame } from './transfer.js?v=v0.9.1';
+import { readZipDirectory, readZipEntry, commonRoot, folderOf } from './zip.js?v=v0.9.1';
+import { extractCoverBlob } from './cover.js?v=v0.9.1';
 
 /* ------------------------------------------------------------------ 状态 */
 const S = {
@@ -83,7 +83,7 @@ const S = {
 };
 
 /* ------------------------------------------------------------------ 启动 */
-const VERSION = 'v0.9.0';
+const VERSION = 'v0.9.1';
 boot();
 
 /** 申请「持久化存储」：否则系统在空间紧张时可能把整个曲库清掉 */
@@ -3054,16 +3054,18 @@ function trackRowHtml(t) {
     ? `<img class="row-art" src="${t.cover}" alt="" loading="lazy" />`
     : '<span class="row-art row-art-none">♪</span>';
   return `
-      <div class="row ${S.currentHash === t.hash ? 'on' : ''}" data-hash="${t.hash}">
+      <div class="row ${S.currentHash === t.hash ? 'on' : ''}" data-hash="${t.hash}" title="${escapeHtml(t.name)}">
         ${art}
         <div class="row-main">
           <div class="row-title">${escapeHtml(t.name)}</div>
           <div class="row-sub">${humanSize(t.size)} · ${fmtTime(t.duration || 0)}</div>
         </div>
-        <button class="btn small" data-act="play">播放</button>
-        <button class="btn small ghost" data-act="next" title="下一首播放">⏭</button>
-        <button class="btn small ghost" data-act="add" title="加入播放列表">＋</button>
-        <button class="btn small ghost" data-act="del" title="从本地删除">✕</button>
+        <div class="row-acts">
+          <button class="btn small" data-act="play" title="播放">▶</button>
+          <button class="btn small ghost" data-act="next" title="下一首播放">⏭</button>
+          <button class="btn small ghost" data-act="add" title="加入播放列表">＋</button>
+          <button class="btn small ghost" data-act="del" title="从本地删除">✕</button>
+        </div>
       </div>`;
 }
 
