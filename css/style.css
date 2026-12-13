@@ -206,7 +206,15 @@ html, body {
 
 .progress { position: relative; height: 26px; border-radius: 8px; background: #16213699; overflow: hidden; }
 .progress .fill { position: absolute; inset: 0 auto 0 0; width: 0%; background: linear-gradient(90deg, var(--accent), var(--accent-2)); opacity: .35; transition: width .15s linear; }
-.progress span { position: relative; display: block; line-height: 26px; padding-left: 10px; font-size: 11.5px; }
+.progress span { position: relative; display: block; line-height: 26px; padding-left: 10px; padding-right: 34px; font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.transfer-cancel {
+  position: absolute; right: 3px; top: 3px;
+  width: 20px; height: 20px; border-radius: 50%;
+  border: 1px solid var(--line); background: #0f1828; color: var(--muted);
+  font-size: 11px; line-height: 1; cursor: pointer; z-index: 2;
+  display: grid; place-items: center;
+}
+.transfer-cancel:hover { color: var(--err); border-color: var(--err); }
 
 /* ---------- 聊天 ---------- */
 .chat { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding: 4px 2px; }
@@ -301,8 +309,9 @@ dialog.sheet::backdrop { background: #0008; backdrop-filter: blur(3px); }
   background: #05070d;
   display: flex; align-items: center; justify-content: center;
 }
+/* contain：完整显示对方画面，不裁切（宁可留黑边，也不要只剩半张脸） */
 #remoteVideo {
-  width: 100%; height: 100%; object-fit: cover; background: #05070d;
+  width: 100%; height: 100%; object-fit: contain; background: #05070d;
 }
 #localVideo {
   position: fixed; right: 16px; top: 16px;
@@ -311,14 +320,41 @@ dialog.sheet::backdrop { background: #0008; backdrop-filter: blur(3px); }
   background: #0b1220;
   box-shadow: 0 10px 30px #000a;
 }
-.video-controls {
-  position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%);
-  display: flex; gap: 10px;
-  padding: 10px 14px; border-radius: 999px;
-  background: #0b1220cc; border: 1px solid var(--line);
-  backdrop-filter: blur(8px);
-  flex-wrap: wrap; justify-content: center;
+
+/* 底部圆形按钮条（仿微信通话界面） */
+.call-bar {
+  position: fixed; left: 50%; transform: translateX(-50%);
+  bottom: calc(22px + env(safe-area-inset-bottom, 0px));
+  display: flex; align-items: flex-end; gap: 16px;
+  z-index: 3;
 }
+.call-btn {
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  background: none; border: none; padding: 0; cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.call-ico {
+  display: grid; place-items: center;
+  width: 52px; height: 52px; border-radius: 50%;
+  background: #ffffff1f; border: 1px solid #ffffff2b;
+  backdrop-filter: blur(8px);
+  font-size: 21px; line-height: 1;
+  color: #fff;
+  transition: background .15s, transform .1s, opacity .15s;
+}
+.call-btn:active .call-ico { transform: scale(.93); }
+.call-btn.off .call-ico { background: #ffffff0f; opacity: .5; }
+.call-lb {
+  font-size: 11px; color: #cbd7ee;
+  text-shadow: 0 1px 3px #000b;
+  white-space: nowrap;
+}
+.call-btn.hangup .call-ico {
+  width: 58px; height: 58px;
+  background: #e5484d; border-color: #ff7a7e;
+  box-shadow: 0 8px 22px #e5484d66;
+}
+.call-btn.hangup .call-lb { color: #ffd9da; }
 
 /* 对方关掉摄像头时的提示 */
 .video-off-hint {
@@ -328,26 +364,32 @@ dialog.sheet::backdrop { background: #0008; backdrop-filter: blur(3px); }
   color: var(--muted); font-size: 13px;
   backdrop-filter: blur(6px);
   pointer-events: none;
+  z-index: 2;
 }
 
-/* 缩小成小窗：只占右下角一块，其余区域正常用 */
+/* 缩小成小窗：位置由 JS 设置（可拖动），默认在右下角 */
 .video-overlay.mini {
-  inset: auto 16px 16px auto;
+  inset: auto;
   width: 150px; height: 200px;
   border-radius: 14px; overflow: hidden;
   border: 1px solid #ffffff33;
   box-shadow: 0 16px 44px #000b;
   background: #05070d;
+  touch-action: none;       /* 拖动时不触发页面滚动 */
+  cursor: grab;
 }
-.video-overlay.mini #remoteVideo { width: 100%; height: 100%; border-radius: 0; }
+.video-overlay.mini:active { cursor: grabbing; }
+.video-overlay.mini #remoteVideo {
+  width: 100%; height: 100%; object-fit: cover; border-radius: 0;
+}
 .video-overlay.mini #localVideo { display: none; }
-.video-overlay.mini .video-controls { display: none; }
+.video-overlay.mini .call-bar { display: none; }
 .video-overlay.mini .video-off-hint { font-size: 11px; padding: 6px 10px; max-width: 130px; text-align: center; }
 .mini-restore {
-  position: fixed; right: 20px; bottom: 196px;
-  width: 30px; height: 30px; border-radius: 50%;
-  border: 1px solid #ffffff33; background: #0b1220dd; color: #cfe0ff;
-  font-size: 13px; cursor: pointer; z-index: 2;
+  width: 28px; height: 28px; border-radius: 50%;
+  border: 1px solid #ffffff40; background: #0b1220dd; color: #cfe0ff;
+  font-size: 13px; cursor: pointer; z-index: 4;
+  position: absolute; right: 6px; top: 6px;
 }
 
 /* ---------- 沉浸模式 ---------- */
