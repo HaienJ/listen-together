@@ -1,10 +1,10 @@
-import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js?v=v0.8.1';
-import { Peer } from './peer.js?v=v0.8.1';
-import { MqttLink } from './signaling.js?v=v0.8.1';
-import * as store from './store.js?v=v0.8.1';
-import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js?v=v0.8.1';
-import { sendFile, parseFrame } from './transfer.js?v=v0.8.1';
-import { readZipDirectory, readZipEntry, commonRoot, folderOf } from './zip.js?v=v0.8.1';
+import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js?v=v0.8.3';
+import { Peer } from './peer.js?v=v0.8.3';
+import { MqttLink } from './signaling.js?v=v0.8.3';
+import * as store from './store.js?v=v0.8.3';
+import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js?v=v0.8.3';
+import { sendFile, parseFrame } from './transfer.js?v=v0.8.3';
+import { readZipDirectory, readZipEntry, commonRoot, folderOf } from './zip.js?v=v0.8.3';
 
 /* ------------------------------------------------------------------ 状态 */
 const S = {
@@ -82,7 +82,7 @@ const S = {
 };
 
 /* ------------------------------------------------------------------ 启动 */
-const VERSION = 'v0.8.1';
+const VERSION = 'v0.8.3';
 boot();
 
 /** 申请「持久化存储」：否则系统在空间紧张时可能把整个曲库清掉 */
@@ -178,6 +178,15 @@ function openExternal(url) {
   location.href = url;
 }
 
+/** 把 v0.8.2 这种版本号变成可比较的数字 */
+function versionNum(v) {
+  const m = String(v || '')
+    .replace(/^v/i, '')
+    .match(/(\d+)\.(\d+)\.(\d+)/);
+  if (!m) return 0;
+  return Number(m[1]) * 10000 + Number(m[2]) * 100 + Number(m[3]);
+}
+
 /** 检查有没有新的 APK。网页版不需要——刷新页面就是最新 */
 async function checkApkUpdate(manual) {
   if (!isInApp()) {
@@ -198,21 +207,25 @@ async function checkApkUpdate(manual) {
     }
     const remote = String(info.version || '').trim();
     if (!remote) throw new Error('version.json 里没有 version 字段');
-    if (remote === VERSION) {
+    // 只有比当前版本高才提示，避免服务器还没更新时提示"降级"
+    if (versionNum(remote) <= versionNum(VERSION)) {
       if (manual) toast(`已经是最新版（${VERSION}）`);
       return;
     }
     const url = new URL(info.apk || './download/listen-together.apk', SITE_BASE).href;
     S.apkUrl = url;
+    const note = String(info.note || '').trim();
     const bar = $('#updateBar');
     const text = $('#updateText');
     const btn = $('#btnReload');
     if (bar && text) {
-      text.textContent = `新版本 ${remote} 可下载`;
+      text.textContent = note ? `新版本 ${remote}：${note}` : `新版本 ${remote} 可下载`;
       if (btn) btn.textContent = '下载更新';
       bar.hidden = false;
     }
-    if (manual) toast(`发现新版本 ${remote}，点底部按钮下载并安装`, 6000);
+    if (manual) {
+      toast(note ? `新版本 ${remote}：${note}` : `发现新版本 ${remote}，点底部按钮下载`, 8000);
+    }
   } catch (err) {
     if (manual) toast('检查更新失败：' + (err.message || err), 6000);
   }
@@ -794,7 +807,7 @@ async function importFolderFiles(fileList) {
 /** 压缩包：在前端解开，按包内目录分好类再导入 */
 async function importZipFile(file) {
   if (!file) return;
-  if (typeof DecompressionStream !== 'function') {
+  if (typeof DecompressionStream !== 'function' && !(window.pako && window.pako.inflateRaw)) {
     return toast('这台设备的浏览器不支持解压，请改用「文件夹」导入', 5000);
   }
   let zip;

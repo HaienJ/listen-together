@@ -102,6 +102,35 @@ export function methodName(method) {
   return names[method] || `未知方式 ${method}`;
 }
 
+let rawDeflateOk = null;
+
+/** 浏览器自带的 DecompressionStream 支不支持 deflate-raw（老 WebView 不支持） */
+export function canUseRawDeflate() {
+  if (rawDeflateOk !== null) return rawDeflateOk;
+  try {
+    // eslint-disable-next-line no-new
+    new DecompressionStream('deflate-raw');
+    rawDeflateOk = true;
+  } catch {
+    rawDeflateOk = false;
+  }
+  return rawDeflateOk;
+}
+
+/** 解 raw deflate：能用系统 API 就用，不能就用自带的 pako */
+async function inflateRawBlob(rawBlob) {
+  if (canUseRawDeflate()) {
+    const stream = rawBlob.stream().pipeThrough(new DecompressionStream('deflate-raw'));
+    return await new Response(stream).blob();
+  }
+  const bytes = new Uint8Array(await rawBlob.arrayBuffer());
+  const pako = typeof window !== 'undefined' ? window.pako : undefined;
+  if (pako && typeof pako.inflateRaw === 'function') {
+    return new Blob([pako.inflateRaw(bytes)]);
+  }
+  throw new Error('这台设备不支持解压（缺少 deflate-raw，也没加载内置解压器）');
+}
+
 /** 取出一条的内容（只读这一条需要的那几 MB） */
 export async function readZipEntry(zip, entry) {
   if (entry.method === 99) {
@@ -130,10 +159,7 @@ export async function readZipEntry(zip, entry) {
 
   const raw = zip.file.slice(dataStart, dataEnd);
   if (entry.method === 0) return raw;
-  if (entry.method === 8) {
-    const stream = raw.stream().pipeThrough(new DecompressionStream('deflate-raw'));
-    return await new Response(stream).blob();
-  }
+  if (entry.method === 8) return inflateRawBlob(raw);
   throw new Error(`这个包用的是 ${methodName(entry.method)} 压缩，请用普通 ZIP（Deflate）重新压缩`);
 }
 
