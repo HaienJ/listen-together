@@ -5,12 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>一起听</title>
 <meta name="theme-color" content="#0b1220" />
-<meta name="app-version" content="v0.8.1" />
+<meta name="app-version" content="v0.8.3" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <meta name="apple-mobile-web-app-title" content="一起听" />
 <link rel="manifest" href="./manifest.webmanifest" />
-<link rel="stylesheet" href="./css/style.css?v=v0.8.1" />
+<link rel="stylesheet" href="./css/style.css?v=v0.8.3" />
 </head>
 <body>
 
@@ -216,7 +216,7 @@
 <audio id="remoteAudio" autoplay playsinline hidden></audio>
 
 <script src="./vendor/mqtt.min.js"></script>
-<script src="./vendor/mqtt.min.js"></script>
+<script src="./vendor/pako_inflate.min.js"></script>
 <script type="module">
   // 每次加载都带时间戳：GitHub Pages 会缓存 10 分钟，用固定路径的话
   // 点“刷新”可能还是旧脚本。代价是每次多下载约 70KB，换来刷新必定生效。
