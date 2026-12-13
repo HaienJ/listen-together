@@ -115,7 +115,7 @@ html, body {
 .btn.round.sm { width: 38px; height: 38px; font-size: 12px; }
 .btn.big { padding: 14px 26px; font-size: 16px; }
 .btn[disabled] { opacity: .45; cursor: not-allowed; }
-.head-actions { display: flex; align-items: center; gap: 8px; }
+.head-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 
 /* ---------- 布局 ---------- */
 .layout {
@@ -146,9 +146,10 @@ html, body {
 .panel-head {
   display: flex; align-items: center; justify-content: space-between;
   gap: 8px; margin-bottom: 10px;
+  flex-wrap: wrap;
 }
 .panel-head.sub { margin-top: 16px; border-top: 1px dashed var(--line); padding-top: 12px; }
-.panel-head h2 { margin: 0; font-size: 13px; font-weight: 600; color: var(--muted); letter-spacing: .4px; }
+.panel-head h2 { margin: 0; font-size: 13px; font-weight: 600; color: var(--muted); letter-spacing: .4px; white-space: nowrap; }
 .hint { font-size: 11.5px; color: var(--muted); }
 
 /* ---------- 列表 ---------- */
@@ -499,6 +500,8 @@ dialog.sheet::backdrop { background: #0008; backdrop-filter: blur(3px); }
 }
 
 /* ---------- 曲库分组 ---------- */
+.lib-search { margin: 0 0 8px; }
+.lib-search[hidden] { display: none !important; }
 .folder-head {
   display: flex; align-items: center; justify-content: space-between;
   gap: 8px;
