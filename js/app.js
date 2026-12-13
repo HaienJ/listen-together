@@ -1,10 +1,11 @@
-import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js?v=v0.8.3';
-import { Peer } from './peer.js?v=v0.8.3';
-import { MqttLink } from './signaling.js?v=v0.8.3';
-import * as store from './store.js?v=v0.8.3';
-import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js?v=v0.8.3';
-import { sendFile, parseFrame } from './transfer.js?v=v0.8.3';
-import { readZipDirectory, readZipEntry, commonRoot, folderOf } from './zip.js?v=v0.8.3';
+import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js?v=v0.9.0';
+import { Peer } from './peer.js?v=v0.9.0';
+import { MqttLink } from './signaling.js?v=v0.9.0';
+import * as store from './store.js?v=v0.9.0';
+import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js?v=v0.9.0';
+import { sendFile, parseFrame } from './transfer.js?v=v0.9.0';
+import { readZipDirectory, readZipEntry, commonRoot, folderOf } from './zip.js?v=v0.9.0';
+import { extractCoverBlob } from './cover.js?v=v0.9.0';
 
 /* ------------------------------------------------------------------ 状态 */
 const S = {
@@ -82,7 +83,7 @@ const S = {
 };
 
 /* ------------------------------------------------------------------ 启动 */
-const VERSION = 'v0.8.3';
+const VERSION = 'v0.9.0';
 boot();
 
 /** 申请「持久化存储」：否则系统在空间紧张时可能把整个曲库清掉 */
@@ -728,11 +729,50 @@ function mimeOf(name) {
 }
 
 
+/** 把专辑封面缩成小图（否则一张 500KB 的图存进曲库太浪费） */
+async function makeCoverDataUrl(blob, max = 320) {
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const i = new Image();
+      i.onload = () => resolve(i);
+      i.onerror = () => reject(new Error('封面解码失败'));
+      i.src = url;
+    });
+    const nw = img.naturalWidth || max;
+    const nh = img.naturalHeight || max;
+    const scale = Math.min(1, max / Math.max(nw, nh));
+    const w = Math.max(1, Math.round(nw * scale));
+    const h = Math.max(1, Math.round(nh * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+    return canvas.toDataURL('image/jpeg', 0.82);
+  } catch {
+    return '';
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+/** 取封面存成 data URL；取不到就返回空字符串 */
+async function readCover(file) {
+  try {
+    const art = await extractCoverBlob(file);
+    if (!art) return '';
+    return await makeCoverDataUrl(art);
+  } catch {
+    return '';
+  }
+}
+
 async function importOne(file, folder) {
   if (!isAudioFile(file)) return 'skip';
   const hash = await fileId(file);
   if (S.tracks.has(hash)) return 'dup';
   const duration = await probeDuration(file);
+  const cover = await readCover(file);
   const track = {
     hash,
     name: file.name,
@@ -740,6 +780,7 @@ async function importOne(file, folder) {
     type: file.type || mimeOf(file.name),
     duration,
     folder: folder || '',
+    cover,
     addingAt: Date.now(),
     blob: file,
   };
@@ -1003,12 +1044,14 @@ async function onFileEnd() {
     return;
   }
   const duration = await probeDuration(blob);
+  const cover = await readCover(blob);
   const track = {
     hash: id,
     name: inc.name,
     size: blob.size,
     type: inc.mime,
     duration,
+    cover,
     blob,
   };
   try {
@@ -3007,8 +3050,12 @@ function scrollChat() {
 }
 
 function trackRowHtml(t) {
+  const art = t.cover
+    ? `<img class="row-art" src="${t.cover}" alt="" loading="lazy" />`
+    : '<span class="row-art row-art-none">♪</span>';
   return `
       <div class="row ${S.currentHash === t.hash ? 'on' : ''}" data-hash="${t.hash}">
+        ${art}
         <div class="row-main">
           <div class="row-title">${escapeHtml(t.name)}</div>
           <div class="row-sub">${humanSize(t.size)} · ${fmtTime(t.duration || 0)}</div>
@@ -3146,7 +3193,23 @@ function renderNow(track) {
   $('#nowTitle').textContent = track ? track.name : '还没有在放歌';
   $('#nowSub').textContent = track ? `${humanSize(track.size)} · ${fmtTime(track.duration || 0)}` : '';
   $('#durTime').textContent = fmtTime(track ? track.duration || 0 : 0);
+  applyCover(track);
   updateMediaSession(track, !S.audio.paused);
+}
+
+/** 把封面铺到播放器、沉浸模式的封套上 */
+function applyCover(track) {
+  const cover = (track && track.cover) || '';
+  const el = $('#cover');
+  if (el) {
+    el.classList.toggle('has-art', !!cover);
+    el.style.backgroundImage = cover ? `url("${cover}")` : '';
+  }
+  const sleeve = $('#sleeve');
+  if (sleeve) {
+    sleeve.classList.toggle('has-art', !!cover);
+    sleeve.style.backgroundImage = cover ? `url("${cover}")` : '';
+  }
 }
 
 function updateTimes() {
