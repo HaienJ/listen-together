@@ -10,18 +10,21 @@ const HIGH_WATER = 1024 * 1024; // 发送缓冲区超过 1MB 就先等等，避�
  * @param {Blob} file
  * @param {{hash:string,name:string,type?:string}} meta
  * @param {(p:number)=>void} onProgress
+ * @param {number} from 从第几字节开始发（断点续传用，必须是分片的整数倍）
  */
-export async function sendFile(peer, file, meta, onProgress) {
+export async function sendFile(peer, file, meta, onProgress, from = 0) {
+  const start = Math.max(0, Math.floor(from / CHUNK) * CHUNK);
   peer.sendJson({
     t: 'file-start',
     hash: meta.hash,
     name: meta.name,
     size: file.size,
     mime: meta.type || file.type || 'application/octet-stream',
+    from: start,
   });
 
-  let offset = 0;
-  let seq = 0;
+  let offset = start;
+  let seq = start / CHUNK;
   while (offset < file.size) {
     if (peer.bufferedAmount > HIGH_WATER) {
       await sleep(30);
