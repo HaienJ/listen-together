@@ -1,10 +1,10 @@
-import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js?v=v0.7.1';
-import { Peer } from './peer.js?v=v0.7.1';
-import { MqttLink } from './signaling.js?v=v0.7.1';
-import * as store from './store.js?v=v0.7.1';
-import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js?v=v0.7.1';
-import { sendFile, parseFrame } from './transfer.js?v=v0.7.1';
-import { readZipDirectory, readZipEntry, commonRoot, folderOf } from './zip.js?v=v0.7.1';
+import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js?v=v0.7.2';
+import { Peer } from './peer.js?v=v0.7.2';
+import { MqttLink } from './signaling.js?v=v0.7.2';
+import * as store from './store.js?v=v0.7.2';
+import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js?v=v0.7.2';
+import { sendFile, parseFrame } from './transfer.js?v=v0.7.2';
+import { readZipDirectory, readZipEntry, commonRoot, folderOf } from './zip.js?v=v0.7.2';
 
 /* ------------------------------------------------------------------ 状态 */
 const S = {
@@ -51,6 +51,7 @@ const S = {
   fetchTotal: 0,
   fetchDone: 0,
   collapsedFolders: new Set(),
+  search: '',
 
   callMode: 'idle',     // idle | calling | ringing | active
   muted: false,
@@ -81,7 +82,7 @@ const S = {
 };
 
 /* ------------------------------------------------------------------ 启动 */
-const VERSION = 'v0.7.1';
+const VERSION = 'v0.7.2';
 boot();
 
 /** 申请「持久化存储」：否则系统在空间紧张时可能把整个曲库清掉 */
@@ -132,6 +133,8 @@ async function boot() {
   }
   renderTracks();
   renderQueue();
+  restoreQueuePref();
+  setupMediaSession();
 
   try {
     const msgs = await store.recentMessages(300);
@@ -552,6 +555,14 @@ function onControl(msg) {
       break;
     case 'q-add':
       if (S.isHost) addToQueue(msg.hash);
+      break;
+    case 'q-add-many':
+      if (S.isHost) {
+        const r = queueAppend(msg.list || []);
+        renderQueue();
+        broadcastQueue();
+        toast(`对方把 ${r.added} 首加进了播放列表`, 3000);
+      }
       break;
     case 'q-del':
       if (S.isHost) removeFromQueue(msg.hash);
@@ -1687,9 +1698,71 @@ function renderQueue() {
 
 function broadcastQueue() {
   renderQueue();
+  saveQueuePref();
   if (S.isHost && S.peer && S.peer.isOpen) {
     S.peer.sendJson({ t: 'queue', list: S.queue, mode: S.queueMode, index: S.queueIndex });
   }
+}
+
+/** 记住播放列表：刷新页面后还在（歌被删了会自动跳过） */
+function saveQueuePref() {
+  try {
+    localStorage.setItem(
+      'lt-queue',
+      JSON.stringify({
+        list: S.queue.slice(0, 800),
+        mode: S.queueMode,
+        index: S.queueIndex,
+        hash: S.currentHash || '',
+      })
+    );
+  } catch {}
+}
+
+function restoreQueuePref() {
+  try {
+    const raw = localStorage.getItem('lt-queue');
+    if (!raw) return;
+    const p = JSON.parse(raw);
+    if (!p || !Array.isArray(p.list)) return;
+    const list = p.list.filter((h) => S.tracks.has(h));
+    if (!list.length) return;
+    S.queue = list;
+    if (p.mode && MODE_LABEL[p.mode]) S.queueMode = p.mode;
+    S.queueIndex = Math.min(Math.max(0, p.index | 0), list.length - 1);
+    renderQueue();
+    if (p.hash && S.tracks.has(p.hash)) renderNow(S.tracks.get(p.hash));
+    console.log(`恢复播放列表：${list.length} 首`);
+  } catch {}
+}
+
+/** 锁屏 / 通知栏的媒体控制 */
+function setupMediaSession() {
+  if (!('mediaSession' in navigator)) return;
+  try {
+    navigator.mediaSession.setActionHandler('play', () => {
+      if (S.audio.paused) togglePlayback();
+    });
+    navigator.mediaSession.setActionHandler('pause', () => {
+      if (!S.audio.paused) togglePlayback();
+    });
+    navigator.mediaSession.setActionHandler('nexttrack', () => requestNext(false));
+    navigator.mediaSession.setActionHandler('previoustrack', () => requestPrev());
+  } catch {}
+}
+
+function updateMediaSession(track, playing) {
+  if (!('mediaSession' in navigator)) return;
+  try {
+    if (track) {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: track.name,
+        artist: '一起听',
+        album: S.peerName ? `和 ${S.peerName} 一起听` : '一起听',
+      });
+    }
+    navigator.mediaSession.playbackState = track ? (playing ? 'playing' : 'paused') : 'none';
+  } catch {}
 }
 
 function applyQueue(list, mode, index) {
@@ -2517,6 +2590,25 @@ function bindUI() {
   $('#btnMode').addEventListener('click', () => cycleMode());
   $('#btnFetchAll').addEventListener('click', () => fetchAll());
   $('#btnCancelFetch').addEventListener('click', cancelFetch);
+  $('#btnAddAll').addEventListener('click', addAllToQueue);
+
+  // 曲库搜索：点放大镜展开输入框
+  $('#btnLibSearch').addEventListener('click', () => {
+    const box = $('#libSearch');
+    if (!box) return;
+    box.hidden = !box.hidden;
+    if (!box.hidden) {
+      box.focus();
+    } else {
+      box.value = '';
+      S.search = '';
+      renderTracks();
+    }
+  });
+  $('#libSearch').addEventListener('input', (e) => {
+    S.search = e.target.value || '';
+    renderTracks();
+  });
   // 保险：任何一次点击都尝试把音频上下文唤醒（iOS 切后台后常会挂起）
   document.addEventListener(
     'click',
@@ -2717,6 +2809,7 @@ function uiPlaying(on) {
     btn.title = on ? '暂停' : '播放';
   }
   syncImmerse();
+  updateMediaSession(S.tracks.get(S.currentHash), !!on);
 }
 
 function scrollChat() {
@@ -2743,25 +2836,39 @@ function sortedTracksOf(folder) {
     .sort((a, b) => a.name.localeCompare(b.name, 'zh'));
 }
 
+/** 按曲库当前的显示顺序（分类在前、分类内按名称）列出全部歌曲 */
+function allTracksInViewOrder() {
+  const all = [...S.tracks.values()];
+  const folders = [...new Set(all.map((t) => t.folder || ''))];
+  folders.sort((a, b) => (a === '' ? 1 : b === '' ? -1 : a.localeCompare(b, 'zh')));
+  const out = [];
+  for (const f of folders) out.push(...sortedTracksOf(f));
+  return out;
+}
+
 function renderTracks() {
   const box = $('#trackList');
-  const all = [...S.tracks.values()];
+  const q = (S.search || '').trim().toLowerCase();
+  const all = [...S.tracks.values()].filter(
+    (t) => !q || t.name.toLowerCase().includes(q) || (t.folder || '').toLowerCase().includes(q)
+  );
   if (!all.length) {
-    box.innerHTML = '';
+    box.innerHTML = q ? '<div class="hint" style="padding:10px 4px">没有匹配的歌</div>' : '';
     updateHints();
     return;
   }
   const folders = [...new Set(all.map((t) => t.folder || ''))];
+  const byName = (a, b) => a.name.localeCompare(b.name, 'zh');
   // 只有散装歌曲时不出分组头，保持原来的干净样子
   if (folders.length === 1 && !folders[0]) {
-    box.innerHTML = sortedTracksOf('').map(trackRowHtml).join('');
+    box.innerHTML = all.slice().sort(byName).map(trackRowHtml).join('');
     updateHints();
     return;
   }
   folders.sort((a, b) => (a === '' ? 1 : b === '' ? -1 : a.localeCompare(b, 'zh')));
   box.innerHTML = folders
     .map((folder) => {
-      const tracks = sortedTracksOf(folder);
+      const tracks = all.filter((t) => (t.folder || '') === folder).sort(byName);
       const collapsed = S.collapsedFolders.has(folder);
       return `
         <div class="folder-head" data-folder="${escapeHtml(folder)}">
@@ -2775,6 +2882,43 @@ function renderTracks() {
     })
     .join('');
   updateHints();
+}
+
+/** 把一批歌追加进播放列表（发起方执行，统一广播一次） */
+function queueAppend(hashes) {
+  let added = 0;
+  let dup = 0;
+  for (const h of hashes) {
+    if (!S.tracks.has(h)) continue;
+    if (S.queue.includes(h)) {
+      dup += 1;
+      continue;
+    }
+    S.queue.push(h);
+    added += 1;
+  }
+  if (added && S.queueIndex < 0) S.queueIndex = S.queue.length - 1;
+  return { added, dup };
+}
+
+/** 曲库「全部加入」：按当前分类顺序一次性加进播放列表 */
+function addAllToQueue() {
+  const list = allTracksInViewOrder().map((t) => t.hash);
+  if (!list.length) return toast('曲库还是空的');
+  if (!S.isHost && S.peer && S.peer.isOpen) {
+    S.peer.sendJson({ t: 'q-add-many', list });
+    toast(`已请对方把 ${list.length} 首加进播放列表`);
+    return;
+  }
+  const { added, dup } = queueAppend(list);
+  renderQueue();
+  broadcastQueue();
+  toast(
+    added
+      ? `已加入 ${added} 首${dup ? `，${dup} 首已在列表里` : ''}`
+      : '这些歌都已在播放列表里',
+    4000
+  );
 }
 
 /** 把一个分类一次性放进播放列表并从第一首开始 */
@@ -2812,6 +2956,7 @@ function renderNow(track) {
   $('#nowTitle').textContent = track ? track.name : '还没有在放歌';
   $('#nowSub').textContent = track ? `${humanSize(track.size)} · ${fmtTime(track.duration || 0)}` : '';
   $('#durTime').textContent = fmtTime(track ? track.duration || 0 : 0);
+  updateMediaSession(track, !S.audio.paused);
 }
 
 function updateTimes() {
