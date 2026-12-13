@@ -5,12 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>一起听</title>
 <meta name="theme-color" content="#0b1220" />
-<meta name="app-version" content="v0.7.2" />
+<meta name="app-version" content="v0.8.0" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <meta name="apple-mobile-web-app-title" content="一起听" />
 <link rel="manifest" href="./manifest.webmanifest" />
-<link rel="stylesheet" href="./css/style.css?v=v0.7.2" />
+<link rel="stylesheet" href="./css/style.css?v=v0.8.0" />
 </head>
 <body>
 
@@ -115,6 +115,8 @@
 
   <div class="sheet-row"><span>对方的称呼</span><span id="peerNameText" class="mono">—</span></div>
   <div class="sheet-row"><span>本地曲库</span><span id="statLib" class="mono">—</span></div>
+  <div class="sheet-row"><span>当前版本</span><span id="statVer" class="mono">—</span></div>
+  <div class="sheet-row"><span>重复歌曲</span><span id="statDup" class="mono">—</span></div>
   <div class="sheet-row"><span>今天一起听</span><span id="statToday" class="mono">—</span></div>
   <div class="sheet-row"><span>累计一起听</span><span id="statTotal" class="mono">—</span></div>
 
@@ -130,6 +132,8 @@
     <button id="btnSaveName" class="btn primary small">保存名字</button>
     <button id="btnExportChat" class="btn small">导出聊天记录</button>
     <button id="btnClearLib" class="btn small ghost">清空本地曲库</button>
+    <button id="btnDedup" class="btn small ghost">清理重复歌曲</button>
+    <button id="btnCheckUpdate" class="btn small ghost">检查更新</button>
   </div>
 </dialog>
 
