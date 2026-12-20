@@ -1,6 +1,6 @@
 {
     "apk":  "./download/listen-together.apk",
-    "version":  "v0.9.4",
+    "version":  "v0.9.5",
     "size":  210996,
-    "note":  "设置里新增「补全歌曲封面」：给之前导入的老歌补上专辑图"
+    "note":  "修好单机/断开连接后：下一首和播完自动下一首都不动的问题"
 }
