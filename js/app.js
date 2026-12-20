@@ -1,11 +1,11 @@
-import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js?v=v0.9.4';
-import { Peer } from './peer.js?v=v0.9.4';
-import { MqttLink } from './signaling.js?v=v0.9.4';
-import * as store from './store.js?v=v0.9.4';
-import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js?v=v0.9.4';
-import { sendFile, parseFrame } from './transfer.js?v=v0.9.4';
-import { readZipDirectory, readZipEntry, commonRoot, folderOf } from './zip.js?v=v0.9.4';
-import { extractCoverBlob } from './cover.js?v=v0.9.4';
+import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js?v=v0.9.5';
+import { Peer } from './peer.js?v=v0.9.5';
+import { MqttLink } from './signaling.js?v=v0.9.5';
+import * as store from './store.js?v=v0.9.5';
+import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js?v=v0.9.5';
+import { sendFile, parseFrame } from './transfer.js?v=v0.9.5';
+import { readZipDirectory, readZipEntry, commonRoot, folderOf } from './zip.js?v=v0.9.5';
+import { extractCoverBlob } from './cover.js?v=v0.9.5';
 
 /* ------------------------------------------------------------------ 状态 */
 const S = {
@@ -14,7 +14,7 @@ const S = {
   pin: '',
   mqtt: null,
   peer: null,
-  isHost: false,
+  isHost: true,
   peerId: '',
   stopped: true,
 
@@ -83,7 +83,7 @@ const S = {
 };
 
 /* ------------------------------------------------------------------ 启动 */
-const VERSION = 'v0.9.4';
+const VERSION = 'v0.9.5';
 boot();
 
 /** 申请「持久化存储」：否则系统在空间紧张时可能把整个曲库清掉 */
@@ -385,6 +385,7 @@ function disconnect() {
   S.offset = 0;
   S.authState = null;
   endCall(false);
+  S.isHost = true; // 回到单机：自己就是发起方，下一首 / 自动播放才不会有问题
   setStatus('idle', '未连接');
   renderPeer();
   updateTopbar();
