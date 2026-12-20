@@ -1,11 +1,11 @@
-import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js?v=v1.0.1';
-import { Peer } from './peer.js?v=v1.0.1';
-import { MqttLink } from './signaling.js?v=v1.0.1';
-import * as store from './store.js?v=v1.0.1';
-import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js?v=v1.0.1';
-import { sendFile, parseFrame } from './transfer.js?v=v1.0.1';
-import { readZipDirectory, readZipEntry, commonRoot, folderOf } from './zip.js?v=v1.0.1';
-import { extractCoverBlob } from './cover.js?v=v1.0.1';
+import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js?v=v1.1.0';
+import { Peer } from './peer.js?v=v1.1.0';
+import { MqttLink } from './signaling.js?v=v1.1.0';
+import * as store from './store.js?v=v1.1.0';
+import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js?v=v1.1.0';
+import { sendFile, parseFrame } from './transfer.js?v=v1.1.0';
+import { readZipDirectory, readZipEntry, commonRoot, folderOf } from './zip.js?v=v1.1.0';
+import { extractCoverBlob } from './cover.js?v=v1.1.0';
 
 /* ------------------------------------------------------------------ 状态 */
 const S = {
@@ -53,6 +53,7 @@ const S = {
   fetchTotal: 0,
   fetchDone: 0,
   collapsedFolders: new Set(),
+  collapsedPeer: new Set(),
   search: '',
 
   callMode: 'idle',     // idle | calling | ringing | active
@@ -84,7 +85,7 @@ const S = {
 };
 
 /* ------------------------------------------------------------------ 启动 */
-const VERSION = 'v1.0.1';
+const VERSION = 'v1.1.0';
 boot();
 
 /** 申请「持久化存储」：否则系统在空间紧张时可能把整个曲库清掉 */
@@ -123,6 +124,7 @@ async function boot() {
     S.name = localStorage.getItem('lt-name') || '';
     S.duckEnabled = localStorage.getItem('lt-duck') !== '0';
     S.soundOn = localStorage.getItem('lt-sound') !== '0';
+    S.autoPrefetch = localStorage.getItem('lt-autoprefetch') !== '0';
   } catch {}
   loadStats();
   bindUI();
@@ -517,6 +519,7 @@ function bindPeer(peer) {
     updateCallUI();
     reattachCall(peer);
     if (S.isHost) broadcastQueue();
+    schedulePrefetch(2000);
     // 重连后自动接着传：先续上没传完的那首，再继续队列
     if (S.batch && S.batch.paused) {
       S.batch.paused = false;
@@ -762,6 +765,7 @@ function sendLib() {
     name: t.name,
     size: t.size,
     duration: t.duration || 0,
+    folder: t.folder || '',
   }));
   S.peer.sendJson({ t: 'lib', tracks });
 }
@@ -1107,6 +1111,7 @@ async function onFileEnd() {
     type: inc.mime,
     duration,
     cover,
+    folder: (S.peerTracks.get(id) || {}).folder || '',
     blob,
   };
   try {
@@ -1115,6 +1120,8 @@ async function onFileEnd() {
     renderTracks();
     sendLib();
     toast(`收到：${inc.name}`);
+    schedulePrefetch(400); // 这首到了 → 继续看后面还缺哪几首
+    maybeEvict(); // 存完检查一下空间，快满就清旧的
     // 如果对方正在放这首，传完立刻跟上
     const st = S.authState;
     if (st && st.hash === id && st.playing) {
@@ -1224,6 +1231,7 @@ async function applyState(st) {
   }
   await whenMetadata();
   S.authState = st;
+  schedulePrefetch(2000); // 当前这首开始放之后，提前把接下来三首拉下来
 
   if (!st.playing) {
     S.applying = false;
@@ -1688,6 +1696,8 @@ function openSettings() {
   if (duck) duck.checked = !!S.duckEnabled;
   const sound = $('#optSound');
   if (sound) sound.checked = !!S.soundOn;
+  const pf = $('#optPrefetch');
+  if (pf) pf.checked = !!S.autoPrefetch;
   updateSettingsView();
   updateNativeBox();
   const dlg = $('#dlgSettings');
@@ -2048,6 +2058,7 @@ function applyQueue(list, mode, index) {
   if (mode && MODE_LABEL[mode]) S.queueMode = mode;
   if (Number.isInteger(index)) S.queueIndex = index;
   renderQueue();
+  schedulePrefetch(600); // 队列变了 → 重新看接下来三首要哪些
 }
 
 /** 点某首歌时，如果列表还是空的，就把整个本地曲库按顺序填进去，播完能自动接 */
@@ -2346,6 +2357,82 @@ function cancelFetch() {
   S.batch.cancelled = true;
   toast('正在停止…');
   if (!S.incoming) finishBatch('已取消');
+}
+
+/* ------------------------------------------------------------------ 自动预取 + 存储清理 */
+/** 队列里接下来 n 首的 hash（顺序 / 随机模式都是按下标往下走；单曲循环不用预取） */
+function upcomingQueueHashes(n) {
+  const out = [];
+  if (!S.queue.length || S.queueMode === 'one') return out;
+  const len = S.queue.length;
+  const base = S.queueIndex < 0 ? -1 : S.queueIndex;
+  for (let k = 1; k <= n && k < len; k++) {
+    const h = S.queue[(base + k + len) % len];
+    if (h && !out.includes(h)) out.push(h);
+  }
+  return out;
+}
+
+let prefetchTimer = null;
+function schedulePrefetch(delay = 2000) {
+  clearTimeout(prefetchTimer);
+  prefetchTimer = setTimeout(runPrefetch, delay);
+}
+
+function runPrefetch() {
+  if (!S.autoPrefetch) return;
+  if (S.isHost || !S.peer || !S.peer.isOpen) return;
+  if (S.batch) return; // 「全部下载」进行中，不插队
+  let queued = 0;
+  for (const h of upcomingQueueHashes(3)) {
+    if (S.tracks.has(h)) continue;
+    if (S.fetchQueue.includes(h)) continue;
+    if (S.incoming && S.incoming.hash === h) continue;
+    S.fetchQueue.push(h);
+    queued += 1;
+  }
+  if (queued && !S.incoming && !S.sending) pumpFetch();
+}
+
+/** 存储快满了就把最久没听过的歌删掉（不碰当前 / 接下来三首 / 正在传的） */
+async function maybeEvict() {
+  try {
+    if (!navigator.storage || !navigator.storage.estimate) return;
+    const est = await navigator.storage.estimate();
+    const quota = est.quota || 0;
+    const usage = est.usage || 0;
+    if (!quota) return;
+    const KEEP_BYTES = 150 * 1024 * 1024;
+    const free = quota - usage;
+    if (usage < quota * 0.8 && free > KEEP_BYTES) return; // 还没到线
+
+    const protect = new Set();
+    if (S.currentHash) protect.add(S.currentHash);
+    for (const h of upcomingQueueHashes(3)) protect.add(h);
+    if (S.incoming && S.incoming.hash) protect.add(S.incoming.hash);
+
+    const cands = [...S.tracks.values()]
+      .filter((t) => t.lastPlayedAt && !protect.has(t.hash))
+      .sort((a, b) => (a.lastPlayedAt || 0) - (b.lastPlayedAt || 0)); // 最久没听的先删
+
+    let freed = 0;
+    let removed = 0;
+    for (const t of cands) {
+      if (free + freed > quota * 0.22) break; // 腾出约两成空间就停
+      S.tracks.delete(t.hash);
+      try {
+        await store.deleteTrack(t.hash);
+      } catch {}
+      freed += t.size || 0;
+      removed += 1;
+    }
+    if (removed) {
+      renderTracks();
+      renderQueue();
+      sendLib();
+      toast(`存储快满了，已自动清掉 ${removed} 首以前听过的歌`, 4500);
+    }
+  } catch {}
 }
 
 /* ------------------------------------------------------------------ 语音通话 */
@@ -3060,6 +3147,14 @@ function bindUI() {
   });
 
   $('#peerList').addEventListener('click', (e) => {
+    const head = e.target.closest('.folder-head');
+    if (head) {
+      const folder = head.dataset.folder || '';
+      if (S.collapsedPeer.has(folder)) S.collapsedPeer.delete(folder);
+      else S.collapsedPeer.add(folder);
+      renderPeer();
+      return;
+    }
     const row = e.target.closest('.row');
     if (!row) return;
     const hash = row.dataset.hash;
@@ -3177,6 +3272,14 @@ function bindUI() {
     } catch {}
     if (S.soundOn) beep();
     toast(S.soundOn ? '新消息会响一下' : '新消息不再响');
+  });
+  $('#optPrefetch').addEventListener('change', (e) => {
+    S.autoPrefetch = !!e.target.checked;
+    try {
+      localStorage.setItem('lt-autoprefetch', S.autoPrefetch ? '1' : '0');
+    } catch {}
+    toast(S.autoPrefetch ? '会自动提前下载接下来的 3 首' : '已关闭自动下载（点歌时才下）');
+    if (S.autoPrefetch) schedulePrefetch(300);
   });
   $('#btnCloseSettings').addEventListener('click', () => {
     const dlg = $('#dlgSettings');
@@ -3474,10 +3577,13 @@ async function playFolder(folder) {
 function renderPeer() {
   const box = $('#peerList');
   const list = [...S.peerTracks.values()];
-  box.innerHTML = list
-    .map((t) => {
-      const have = S.tracks.has(t.hash);
-      return `
+  if (!list.length) {
+    box.innerHTML = '';
+    return;
+  }
+  const rowHtml = (t) => {
+    const have = S.tracks.has(t.hash);
+    return `
       <div class="row" data-hash="${t.hash}">
         <div class="row-main">
           <div class="row-title">${escapeHtml(t.name)}</div>
@@ -3486,6 +3592,27 @@ function renderPeer() {
         <button class="btn small">${have ? '播放' : '传给我'}</button>
         ${have ? '<button class="btn small ghost" data-act="add" title="加入播放列表">＋</button>' : ''}
       </div>`;
+  };
+  const byName = (a, b) => a.name.localeCompare(b.name, 'zh');
+  const folders = [...new Set(list.map((t) => t.folder || ''))];
+  // 对方都是散装歌 / 老版本没带 folder：不出分组头，和以前一样
+  if (folders.length === 1 && !folders[0]) {
+    box.innerHTML = list.slice().sort(byName).map(rowHtml).join('');
+    return;
+  }
+  folders.sort((a, b) => (a === '' ? 1 : b === '' ? -1 : a.localeCompare(b, 'zh')));
+  box.innerHTML = folders
+    .map((folder) => {
+      const tracks = list.filter((t) => (t.folder || '') === folder).sort(byName);
+      const collapsed = S.collapsedPeer.has(folder);
+      return `
+        <div class="folder-head" data-folder="${escapeHtml(folder)}">
+          <div class="folder-name">
+            <span class="folder-caret">${collapsed ? '▸' : '▾'}</span>
+            ${escapeHtml(folder || '未分类')}
+            <span class="folder-count">${tracks.length}</span>
+          </div>
+        </div>` + (collapsed ? '' : tracks.map(rowHtml).join(''));
     })
     .join('');
 }
@@ -3496,6 +3623,16 @@ function renderNow(track) {
   $('#durTime').textContent = fmtTime(track ? track.duration || 0 : 0);
   applyCover(track);
   updateMediaSession(track, !S.audio.paused);
+  // 记下「最近一次播放时间」：存储满了优先删最久没听的
+  if (track && track.hash) {
+    track.lastPlayedAt = Date.now();
+    clearTimeout(renderNow._saveT);
+    renderNow._saveT = setTimeout(() => {
+      try {
+        store.putTrack(track).catch(() => {});
+      } catch {}
+    }, 4000);
+  }
 }
 
 /** 把封面铺到播放器、沉浸模式的封套上 */
