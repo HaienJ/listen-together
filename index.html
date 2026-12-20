@@ -2,15 +2,15 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
 <title>一起听</title>
 <meta name="theme-color" content="#0b1220" />
-<meta name="app-version" content="v0.9.6" />
+<meta name="app-version" content="v1.0.0" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <meta name="apple-mobile-web-app-title" content="一起听" />
 <link rel="manifest" href="./manifest.webmanifest" />
-<link rel="stylesheet" href="./css/style.css?v=v0.9.6" />
+<link rel="stylesheet" href="./css/style.css?v=v1.0.0" />
 </head>
 <body>
 
@@ -135,6 +135,16 @@
     <button id="btnDedup" class="btn small ghost">清理重复歌曲</button>
     <button id="btnFillCovers" class="btn small ghost">补全歌曲封面</button>
     <button id="btnCheckUpdate" class="btn small ghost">检查更新</button>
+  </div>
+
+  <div id="nativeBox" class="native-box" hidden>
+    <div class="native-title">安卓后台与通知</div>
+    <p id="nativeHelp" class="native-help">…</p>
+    <div class="sheet-actions">
+      <button id="btnNativeNotif" class="btn small">允许通知</button>
+      <button id="btnNativeBattery" class="btn small">电池 / 后台设置</button>
+      <button id="btnNativeFullscreen" class="btn small ghost">锁屏来电权限</button>
+    </div>
   </div>
 </dialog>
 
