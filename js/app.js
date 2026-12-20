@@ -1,11 +1,11 @@
-import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js?v=v0.9.5';
-import { Peer } from './peer.js?v=v0.9.5';
-import { MqttLink } from './signaling.js?v=v0.9.5';
-import * as store from './store.js?v=v0.9.5';
-import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js?v=v0.9.5';
-import { sendFile, parseFrame } from './transfer.js?v=v0.9.5';
-import { readZipDirectory, readZipEntry, commonRoot, folderOf } from './zip.js?v=v0.9.5';
-import { extractCoverBlob } from './cover.js?v=v0.9.5';
+import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js?v=v0.9.6';
+import { Peer } from './peer.js?v=v0.9.6';
+import { MqttLink } from './signaling.js?v=v0.9.6';
+import * as store from './store.js?v=v0.9.6';
+import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js?v=v0.9.6';
+import { sendFile, parseFrame } from './transfer.js?v=v0.9.6';
+import { readZipDirectory, readZipEntry, commonRoot, folderOf } from './zip.js?v=v0.9.6';
+import { extractCoverBlob } from './cover.js?v=v0.9.6';
 
 /* ------------------------------------------------------------------ 状态 */
 const S = {
@@ -83,7 +83,7 @@ const S = {
 };
 
 /* ------------------------------------------------------------------ 启动 */
-const VERSION = 'v0.9.5';
+const VERSION = 'v0.9.6';
 boot();
 
 /** 申请「持久化存储」：否则系统在空间紧张时可能把整个曲库清掉 */
@@ -692,6 +692,7 @@ function onControl(msg) {
       break;
     case 'bye':
       toast('对方离开了');
+      endCall(false); // 对方走了：振铃 / 通话都要停
       teardownPeer();
       setStatus('waiting', '等待对方…');
       break;
@@ -1538,7 +1539,7 @@ async function primeDuck() {
 }
 
 function applyDuckForCall() {
-  const shouldDuck = S.duckEnabled && S.callMode === 'active';
+  const shouldDuck = S.duckEnabled && (S.callMode === 'active' || S.callMode === 'ringing');
   setDuck(shouldDuck);
 }
 
@@ -2293,9 +2294,62 @@ async function getMedia(withVideo) {
   });
 }
 
+/* ---------- 来电铃声：WebAudio 合成的两个柔和音，每 3 秒响一次 ---------- */
+let ringCtx = null;
+let ringTimer = null;
+
+function ringOnce(ctx, when) {
+  const notes = [659.25, 880]; // E5 → A5，柔和的上行两音
+  for (let i = 0; i < notes.length; i++) {
+    const start = when + i * 0.42;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = notes[i];
+    g.gain.setValueAtTime(0.0001, start);
+    g.gain.exponentialRampToValueAtTime(0.08, start + 0.06);
+    g.gain.exponentialRampToValueAtTime(0.0001, start + 0.9);
+    osc.connect(g);
+    g.connect(ctx.destination);
+    osc.start(start);
+    osc.stop(start + 1.0);
+  }
+}
+
+function startRingtone() {
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    if (!ringCtx) ringCtx = new AC();
+    if (ringCtx.state === 'suspended') ringCtx.resume().catch(() => {});
+    if (ringTimer) return; // 已经在响
+    const play = () => {
+      try {
+        ringOnce(ringCtx, ringCtx.currentTime + 0.05);
+      } catch {}
+    };
+    play();
+    ringTimer = setInterval(play, 3000);
+  } catch {}
+}
+
+function stopRingtone() {
+  if (ringTimer) {
+    clearInterval(ringTimer);
+    ringTimer = null;
+  }
+  if (ringCtx) {
+    try {
+      ringCtx.suspend().catch(() => {});
+    } catch {}
+  }
+}
+
 function showCallBanner(on) {
-  const el = $('#callBanner');
+  const el = $('#incomingCall');
   if (el) el.hidden = !on;
+  if (on) startRingtone();
+  else stopRingtone();
 }
 
 function attachRemoteAudio() {
@@ -2370,9 +2424,14 @@ function onCallInvite(msg) {
   if (S.callMode === 'ringing') return;
   S.pendingVideo = wantVideo;
   S.callMode = 'ringing';
-  const text = $('#callBannerText');
-  if (text) text.textContent = `${S.peerName || '对方'} 邀请你${wantVideo ? '视频' : '语音'}通话`;
+  const kind = $('#incomingKind');
+  if (kind) kind.textContent = wantVideo ? '视频来电' : '语音来电';
+  const nm = $('#incomingName');
+  if (nm) nm.textContent = S.peerName || '对方';
+  const sub = $('#incomingSub');
+  if (sub) sub.textContent = `邀请你${wantVideo ? '视频' : '语音'}通话`;
   showCallBanner(true);
+  applyDuckForCall();
   updateCallUI();
   toast(`对方邀请你${wantVideo ? '视频' : '语音'}通话`, 4000);
   try {
