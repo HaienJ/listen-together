@@ -1,11 +1,11 @@
-import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js?v=v1.0.0';
-import { Peer } from './peer.js?v=v1.0.0';
-import { MqttLink } from './signaling.js?v=v1.0.0';
-import * as store from './store.js?v=v1.0.0';
-import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js?v=v1.0.0';
-import { sendFile, parseFrame } from './transfer.js?v=v1.0.0';
-import { readZipDirectory, readZipEntry, commonRoot, folderOf } from './zip.js?v=v1.0.0';
-import { extractCoverBlob } from './cover.js?v=v1.0.0';
+import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js?v=v1.0.1';
+import { Peer } from './peer.js?v=v1.0.1';
+import { MqttLink } from './signaling.js?v=v1.0.1';
+import * as store from './store.js?v=v1.0.1';
+import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js?v=v1.0.1';
+import { sendFile, parseFrame } from './transfer.js?v=v1.0.1';
+import { readZipDirectory, readZipEntry, commonRoot, folderOf } from './zip.js?v=v1.0.1';
+import { extractCoverBlob } from './cover.js?v=v1.0.1';
 
 /* ------------------------------------------------------------------ 状态 */
 const S = {
@@ -39,6 +39,7 @@ const S = {
   chatIds: new Set(),
   reconnect: 0,
   lastHelloAt: 0,
+  lastRecvAt: 0,
   pingTimer: null,
   pathInfo: { pair: 'unknown', local: '—', remote: '—' },
   applying: false,
@@ -83,7 +84,7 @@ const S = {
 };
 
 /* ------------------------------------------------------------------ 启动 */
-const VERSION = 'v1.0.0';
+const VERSION = 'v1.0.1';
 boot();
 
 /** 申请「持久化存储」：否则系统在空间紧张时可能把整个曲库清掉 */
@@ -354,11 +355,18 @@ async function connect() {
         setStatus('reconnecting', '信令断开，重连中…');
       }
     });
+    // 断线后信令自己重连回来（mqtt.js 每 2.5 秒试一次）→ 重新握手
+    link.addEventListener('ready', () => {
+      if (S.stopped) return;
+      if (S.peer && S.peer.isOpen) return;
+      sayHello();
+    });
     await link.connect();
     S.mqtt = link;
     nativeCall('setKeepAlive', true); // 安卓：开前台服务，熄屏/切后台连接不断
     setStatus('waiting', '把房间码和口令发给对方，等他进来');
     await sayHello();
+    startRetryLoop(); // 不在连接状态时，每隔几秒继续喊 hello
     updateTopbar();
   } catch (err) {
     setStatus('error', '连接失败');
@@ -400,6 +408,8 @@ function disconnect() {
   nativeCall('setKeepAlive', false);
   nativeCall('cancelCall');
   nativeCall('clearMessages');
+  stopRetryLoop();
+  clearTimeout(armConnectWatchdog._t);
 
   teardownPeer();
   S.peerTracks.clear();
@@ -433,8 +443,9 @@ async function onSignal(msg) {
     S.peerId = msg.id;
     S.peerName = String(msg.name || '').slice(0, 12);
     updateHints();
-    if (Date.now() - S.lastHelloAt > 1500) sayHello();
+    // 已经连上 / 正在握手：不再重复握手，也不回 hello（避免两边互相刷 hello）
     if (S.peer) return;
+    if (Date.now() - S.lastHelloAt > 1500) sayHello();
     if (decideHost(S.mobile, msg.mobile, S.id, msg.id)) {
       await startAsHost();
     } else {
@@ -487,8 +498,8 @@ function armConnectWatchdog() {
   clearTimeout(armConnectWatchdog._t);
   armConnectWatchdog._t = setTimeout(() => {
     if (!S.peer || S.peer.isOpen || S.stopped) return;
-    setStatus('error', '连不上对方（20 秒超时）');
-    toast('连不上。试试：一人切到 4G、另一人留在 Wi-Fi，然后重连', 5200);
+    toast('连接超时，正在自动重试…', 3000);
+    onPeerDown(); // 拆掉这次失败的连接，交给重连循环继续试
   }, 20000);
 }
 
@@ -496,6 +507,7 @@ function bindPeer(peer) {
   peer.addEventListener('open', () => {
     if (peer !== S.peer) return;
     S.reconnect = 0;
+    S.lastRecvAt = performance.now();
     setStatus('connected', '已连接');
     sendLib();
     sendHistory();
@@ -544,21 +556,41 @@ function onPeerDown() {
     S.incoming = null;
   }
   if (S.batch) S.batch.paused = true;
-  setStatus('reconnecting', `连接断开，正在重连（第 ${S.reconnect} 次）`);
   teardownPeer();
-  if (S.reconnect > 6) {
-    setStatus('error', '重连多次失败，检查网络后点“连接”');
-    return;
-  }
+  if (S.stopped || !S.mqtt) return;
+  setStatus('reconnecting', `连接断开，正在重连…（第 ${S.reconnect} 次）`);
+  // 马上喊一声；之后 startRetryLoop 每隔几秒继续喊，直到连上为止（不设上限）
   setTimeout(() => {
-    if (!S.stopped && S.mqtt) sayHello();
-  }, 1500);
+    if (!S.stopped && S.mqtt && !S.peer) sayHello();
+  }, 400);
+}
+
+/** 不在连接状态时，每隔几秒喊一次 hello，直到对方应答 */
+let retryTimer = null;
+function startRetryLoop() {
+  stopRetryLoop();
+  retryTimer = setInterval(() => {
+    if (S.stopped || !S.mqtt) return;
+    if (S.peer) return; // 有连接对象（正在握手或已连上）就别打扰
+    sayHello();
+  }, 3500);
+}
+function stopRetryLoop() {
+  if (retryTimer) clearInterval(retryTimer);
+  retryTimer = null;
 }
 
 function startPing() {
   stopPing();
+  S.lastRecvAt = performance.now();
   S.pingTimer = setInterval(() => {
     if (!S.peer || !S.peer.isOpen) return;
+    // 对方 15 秒连一个 pong 都没有 → 这个连接其实已经死了（半开），主动重建
+    if (S.lastRecvAt && performance.now() - S.lastRecvAt > 15000) {
+      toast('连接没有响应，正在重连…', 2500);
+      onPeerDown();
+      return;
+    }
     S.peer.sendJson({ t: 'ping', t0: performance.now() });
   }, 2500);
   if (S.peer) S.peer.sendJson({ t: 'ping', t0: performance.now() });
@@ -573,6 +605,7 @@ function stopPing() {
 function onControl(msg) {
   const peer = S.peer;
   if (!peer) return;
+  S.lastRecvAt = performance.now();
 
   switch (msg.t) {
     case 'ping': {
@@ -1012,6 +1045,7 @@ function onFileStart(msg) {
 }
 
 function onBinary(bytes) {
+  S.lastRecvAt = performance.now();
   const inc = S.incoming;
   if (!inc) return;
   const frame = parseFrame(bytes);
@@ -2315,6 +2349,7 @@ function cancelFetch() {
 }
 
 /* ------------------------------------------------------------------ 语音通话 */
+/** 摄像头/麦克风错误 → 人话 */
 function micError(err) {
   const name = (err && err.name) || '';
   if (name === 'NotAllowedError') return '麦克风权限被拒绝，去浏览器设置里允许';
@@ -2322,16 +2357,57 @@ function micError(err) {
   return (err && err.message) || '开不了麦克风';
 }
 
+/** 摄像头打不开时的提示（区分权限 / 被占用 / 没有） */
+function camError(err) {
+  const name = (err && err.name) || '';
+  if (name === 'NotAllowedError') return '摄像头权限被拒绝，可以先用语音通话';
+  if (name === 'NotFoundError') return '没找到摄像头';
+  if (name === 'NotReadableError') return '摄像头被别的应用占用了，可以先用语音通话';
+  return '摄像头打不开，先用语音通话';
+}
+
+/**
+ * 取麦克风/摄像头。
+ * 摄像头逐级放宽约束：iOS 有时会因为分辨率或朝向约束直接拒绝；
+ * 实在打不开就退回纯语音，别让整个通话失败（调用方用 stream._videoFailed 提示原因）。
+ */
 async function getMedia(withVideo) {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
     throw new Error('这台设备不支持麦克风（需要 HTTPS）');
   }
-  return navigator.mediaDevices.getUserMedia({
-    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-    video: withVideo
-      ? { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' }
-      : false,
-  });
+  const audio = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+  if (!withVideo) return navigator.mediaDevices.getUserMedia({ audio, video: false });
+
+  const tries = [
+    { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
+    { facingMode: 'user' },
+    true,
+  ];
+  let lastErr = null;
+  for (let i = 0; i < tries.length; i++) {
+    try {
+      const s = await navigator.mediaDevices.getUserMedia({ audio, video: tries[i] });
+      if (s.getVideoTracks().length) return s;
+      try {
+        s.getTracks().forEach((t) => t.stop());
+      } catch {}
+    } catch (err) {
+      lastErr = err;
+      const name = (err && err.name) || '';
+      // 权限被拒 / 没有摄像头：再换约束也没用，直接收手
+      if (name === 'NotAllowedError' || name === 'SecurityError' || name === 'NotFoundError') break;
+      // 摄像头被占用：等一下再试
+      if (name === 'NotReadableError' || name === 'AbortError') await new Promise((r) => setTimeout(r, 400));
+    }
+  }
+
+  try {
+    const s = await navigator.mediaDevices.getUserMedia({ audio, video: false });
+    s._videoFailed = lastErr || null; // 让上层能提示「先用语音」
+    return s;
+  } catch (err) {
+    throw lastErr || err;
+  }
 }
 
 /* ---------- 来电铃声：WebAudio 合成的两个柔和音，每 3 秒响一次 ---------- */
@@ -2427,16 +2503,21 @@ function addTrackToPeer(track, stream, isVideo) {
 
 async function startCallAsCaller(video) {
   if (!S.peer || !S.peer.isOpen) return toast('还没连上对方');
-  await primeDuck(); // 借这次点击把音量控制建起来（iOS 必须有手势）
+  // iOS 要求 getUserMedia 紧跟用户点击，中间不能先 await 别的；
+  // 所以音量控制不 await，跟取流同时开始
+  const priming = primeDuck().catch(() => {});
   try {
     const stream = await getMedia(!!video);
+    await priming;
     S.callStream = stream;
     S.muted = false;
     S.camOn = !!(video && stream.getVideoTracks().length);
     S.facing = 'user';
     if (!S.camOn) hideVideoOverlayControls(); // 语音通话别把视频界面拉出来
+    if (video && !S.camOn) toast(camError(stream._videoFailed) + '（先用语音）', 4000);
     S.callSender = addTrackToPeer(stream.getAudioTracks()[0], stream, false);
     if (S.camOn) S.videoSender = addTrackToPeer(stream.getVideoTracks()[0], stream, true);
+    watchVideoTrack(stream.getVideoTracks()[0]);
     S.callMode = 'calling';
     S.peer.sendJson({ t: 'call-invite', video: S.camOn });
     await S.peer.renegotiate();
@@ -2487,17 +2568,28 @@ function onCallInvite(msg) {
 async function acceptCall() {
   showCallBanner(false);
   if (!S.peer) return;
-  await primeDuck();
   const wantVideo = !!S.pendingVideo;
+  // iOS：getUserMedia 紧跟点击（不先 await primeDuck）
+  const priming = primeDuck().catch(() => {});
+  let stream;
   try {
-    const stream = await getMedia(wantVideo);
+    stream = await getMedia(wantVideo);
+  } catch (err) {
+    toast(micError(err), 4000);
+    rejectCall();
+    return;
+  }
+  await priming;
+  try {
     S.callStream = stream;
     S.muted = false;
     S.camOn = !!(wantVideo && stream.getVideoTracks().length);
     S.facing = 'user';
     if (!S.camOn) hideVideoOverlayControls(); // 语音通话别把视频界面拉出来
+    if (wantVideo && !S.camOn) toast(camError(stream._videoFailed) + '（先用语音）', 4000);
     S.callSender = addTrackToPeer(stream.getAudioTracks()[0], stream, false);
     if (S.camOn) S.videoSender = addTrackToPeer(stream.getVideoTracks()[0], stream, true);
+    watchVideoTrack(stream.getVideoTracks()[0]);
     S.callMode = 'active';
     S.peer.sendJson({ t: 'call-accept' });
     if (S.camOn) S.peer.sendJson({ t: 'cam', on: true });
@@ -2587,6 +2679,47 @@ function endCall(notify) {
   updateCallUI();
 }
 
+/** 摄像头轨道被系统掐断（iOS 切后台回来很常见）→ 自动重新取一路接回去 */
+function watchVideoTrack(track) {
+  if (!track || track._ltWatch) return;
+  track._ltWatch = true;
+  track.addEventListener('ended', () => {
+    setTimeout(() => {
+      if (S.callMode !== 'active' && S.callMode !== 'calling') return;
+      if (!S.callStream) return;
+      const cur = S.callStream.getVideoTracks()[0];
+      if (cur && cur.readyState === 'live') return;
+      refreshVideoTrack();
+    }, 400);
+  });
+}
+
+async function refreshVideoTrack() {
+  if (!S.callStream || S.flipping) return;
+  const cur = S.callStream.getVideoTracks()[0];
+  if (cur && cur.readyState === 'live') return;
+  try {
+    const fresh = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: S.facing || 'user' } },
+      audio: false,
+    });
+    const track = fresh.getVideoTracks()[0];
+    if (!track) return;
+    if (cur) {
+      try {
+        S.callStream.removeTrack(cur);
+      } catch {}
+    }
+    S.callStream.addTrack(track);
+    track.enabled = S.camOn;
+    if (S.videoSender) await S.videoSender.replaceTrack(track);
+    watchVideoTrack(track);
+    showLocalPreview();
+  } catch {
+    // 打不开就算了，等下次回到前台再试
+  }
+}
+
 function showLocalPreview() {
   const el = $('#localVideo');
   if (!el) return;
@@ -2660,43 +2793,55 @@ function hideVideoOverlayControls() {
   showVideoOff(false);
 }
 
-/** 前后置摄像头切换：重新取一路流，用 replaceTrack 换上去，不重新协商 */
+/** 前后置切换：先关旧的再开新的（iPhone 同时只能开一颗摄像头），失败就尽量把画面接回去 */
 async function flipCamera() {
   const track = S.callStream && S.callStream.getVideoTracks()[0];
   if (!track) return toast('这次通话没有开摄像头');
   if (S.flipping) return;
   S.flipping = true;
   const target = S.facing === 'user' ? 'environment' : 'user';
+  const oldId = ((track.getSettings && track.getSettings()) || {}).deviceId || '';
   try {
-    const fresh = await navigator.mediaDevices.getUserMedia({
-      video: {
-        facingMode: { ideal: target },
-        width: { ideal: 1280 },
-        height: { ideal: 720 },
-      },
-      audio: false,
-    });
-    const freshTrack = fresh.getVideoTracks()[0];
-    const oldId = (track.getSettings() || {}).deviceId;
-    const newId = freshTrack ? (freshTrack.getSettings() || {}).deviceId : '';
+    // iPhone 同一时间只能开一颗摄像头：先把旧的停掉，再去要新的
+    try {
+      track.stop();
+    } catch {}
+    let fresh = null;
+    try {
+      fresh = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: target }, width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false,
+      });
+    } catch {
+      fresh = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: target } },
+        audio: false,
+      });
+    }
+    const freshTrack = fresh && fresh.getVideoTracks()[0];
+    const newId = freshTrack ? (((freshTrack.getSettings && freshTrack.getSettings()) || {}).deviceId || '') : '';
     // 取到的是同一颗摄像头，说明这台设备没有另一颗
     if (!freshTrack || (oldId && newId && oldId === newId)) {
-      fresh.getTracks().forEach((t) => t.stop());
+      if (fresh) fresh.getTracks().forEach((t) => t.stop());
       toast('这台设备只有一颗摄像头', 2500);
+      await refreshVideoTrack(); // 旧轨已经停了，把画面接回去
       return;
     }
     if (S.videoSender) await S.videoSender.replaceTrack(freshTrack);
     freshTrack.enabled = S.camOn;
-    track.stop();
     if (S.callStream) {
-      S.callStream.removeTrack(track);
+      try {
+        S.callStream.removeTrack(track);
+      } catch {}
       S.callStream.addTrack(freshTrack);
     }
+    watchVideoTrack(freshTrack);
     S.facing = target;
     showLocalPreview();
     toast(target === 'user' ? '已切到前置摄像头' : '已切到后置摄像头', 1600);
   } catch (err) {
     toast('切换摄像头失败：' + (err && err.name ? err.name : err), 3000);
+    await refreshVideoTrack(); // 旧轨已停，尽量把原摄像头接回去
   } finally {
     S.flipping = false;
   }
@@ -3149,6 +3294,25 @@ function bindUI() {
       if (S.batch) {
         acquireWakeLock();
         if (!S.incoming && S.peer && S.peer.isOpen) resumeFetch();
+      }
+      // 从后台回来：连接可能已经半死。给一次机会（立刻 ping），
+      // 没回应的话 ping 循环 15 秒后会判定超时并自动重连
+      if (S.mqtt && !S.stopped) {
+        if (S.peer && S.peer.isOpen) {
+          S.lastRecvAt = performance.now();
+          try {
+            S.peer.sendJson({ t: 'ping', t0: performance.now() });
+          } catch {}
+        } else if (!S.peer) {
+          setTimeout(() => {
+            if (!S.stopped && S.mqtt && !S.peer) sayHello();
+          }, 500);
+        }
+      }
+      // iOS 切后台会把摄像头轨道掐断 → 回来时重新打开
+      if (S.callMode === 'active' && S.camOn) {
+        const vt = S.callStream && S.callStream.getVideoTracks()[0];
+        if (!vt || vt.readyState !== 'live') refreshVideoTrack();
       }
     }
   });

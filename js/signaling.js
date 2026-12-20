@@ -73,6 +73,15 @@ export class MqttLink extends EventTarget {
           cleanup();
           // 之后网络抖动产生的 error 事件必须有人接，否则会抛异常打断页面
           client.on('error', (e) => console.warn('信令错误', e && e.message));
+          // mqtt.js 会每 2.5 秒自动重连：重连成功后要重新订阅
+          // （clean session 下服务器会忘掉订阅），并通知页面「信令又通了」
+          client.on('connect', () => {
+            this.ready = true;
+            client.subscribe(this.topic, { qos: 0 }, (e2) => {
+              if (e2) console.warn('重新订阅信令失败', e2 && e2.message);
+            });
+            this.dispatchEvent(new CustomEvent('ready'));
+          });
           this.dispatchEvent(new CustomEvent('ready'));
           resolve();
         });
