@@ -1,6 +1,6 @@
 {
     "apk":  "./download/listen-together.apk",
-    "version":  "v1.0.0",
+    "version":  "v1.0.1",
     "size":  219188,
-    "note":  "安卓后台保活：熄屏/切走不断线，系统通知，锁屏来电亮屏，禁止缩放"
+    "note":  "iPhone 摄像头兼容性优化；断线后自动持续重连、心跳超时检测、信令重连后重新订阅"
 }
