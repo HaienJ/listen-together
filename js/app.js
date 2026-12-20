@@ -1,11 +1,11 @@
-import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js?v=v0.9.6';
-import { Peer } from './peer.js?v=v0.9.6';
-import { MqttLink } from './signaling.js?v=v0.9.6';
-import * as store from './store.js?v=v0.9.6';
-import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js?v=v0.9.6';
-import { sendFile, parseFrame } from './transfer.js?v=v0.9.6';
-import { readZipDirectory, readZipEntry, commonRoot, folderOf } from './zip.js?v=v0.9.6';
-import { extractCoverBlob } from './cover.js?v=v0.9.6';
+import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js?v=v1.0.0';
+import { Peer } from './peer.js?v=v1.0.0';
+import { MqttLink } from './signaling.js?v=v1.0.0';
+import * as store from './store.js?v=v1.0.0';
+import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js?v=v1.0.0';
+import { sendFile, parseFrame } from './transfer.js?v=v1.0.0';
+import { readZipDirectory, readZipEntry, commonRoot, folderOf } from './zip.js?v=v1.0.0';
+import { extractCoverBlob } from './cover.js?v=v1.0.0';
 
 /* ------------------------------------------------------------------ 状态 */
 const S = {
@@ -83,7 +83,7 @@ const S = {
 };
 
 /* ------------------------------------------------------------------ 启动 */
-const VERSION = 'v0.9.6';
+const VERSION = 'v1.0.0';
 boot();
 
 /** 申请「持久化存储」：否则系统在空间紧张时可能把整个曲库清掉 */
@@ -177,6 +177,24 @@ function openExternal(url) {
     }
   } catch {}
   location.href = url;
+}
+
+/** 调原生桥：网页版里没有 LTNative，静默什么都不做 */
+function nativeCall(fn, ...args) {
+  try {
+    const n = window.LTNative;
+    if (n && typeof n[fn] === 'function') return n[fn](...args);
+  } catch {}
+  return undefined;
+}
+
+/** 安卓前台服务是否在跑（跑着就说明熄屏/切后台也能保持连接） */
+function nativeKeepAlive() {
+  try {
+    return !!(window.LTNative && window.LTNative.isKeepAlive && window.LTNative.isKeepAlive());
+  } catch {
+    return false;
+  }
 }
 
 /** 把 v0.8.2 这种版本号变成可比较的数字 */
@@ -338,6 +356,7 @@ async function connect() {
     });
     await link.connect();
     S.mqtt = link;
+    nativeCall('setKeepAlive', true); // 安卓：开前台服务，熄屏/切后台连接不断
     setStatus('waiting', '把房间码和口令发给对方，等他进来');
     await sayHello();
     updateTopbar();
@@ -378,6 +397,9 @@ function disconnect() {
   const mqtt = S.mqtt;
   S.mqtt = null;
   setTimeout(() => mqtt && mqtt.close(), 200);
+  nativeCall('setKeepAlive', false);
+  nativeCall('cancelCall');
+  nativeCall('clearMessages');
 
   teardownPeer();
   S.peerTracks.clear();
@@ -1608,6 +1630,23 @@ function updateSettingsView() {
   if ($('#peerNameText')) $('#peerNameText').textContent = S.peerName || '（还没连上）';
 }
 
+/** 安卓壳专属：后台保活 / 通知的状态显示与按钮（网页版整块隐藏） */
+function updateNativeBox() {
+  const box = $('#nativeBox');
+  if (!box) return;
+  box.hidden = !isInApp();
+  if (!isInApp()) return;
+  const notif = nativeCall('notificationsAllowed') !== false;
+  const battery = nativeCall('ignoringBattery') === true;
+  const fs = nativeCall('canFullScreen') !== false;
+  const help = $('#nativeHelp');
+  if (help) {
+    help.textContent =
+      '连接时会自动开一个前台服务，熄屏、切到别的 App 也不掉线。' +
+      `通知权限：${notif ? '已开 ✓' : '未开'} · 电池白名单：${battery ? '已加 ✓' : '未加'} · 锁屏来电：${fs ? '已开 ✓' : '未开'}`;
+  }
+}
+
 function openSettings() {
   const input = $('#nameInput');
   if (input) input.value = S.name || '';
@@ -1616,6 +1655,7 @@ function openSettings() {
   const sound = $('#optSound');
   if (sound) sound.checked = !!S.soundOn;
   updateSettingsView();
+  updateNativeBox();
   const dlg = $('#dlgSettings');
   if (dlg && dlg.showModal) {
     try {
@@ -2349,7 +2389,10 @@ function showCallBanner(on) {
   const el = $('#incomingCall');
   if (el) el.hidden = !on;
   if (on) startRingtone();
-  else stopRingtone();
+  else {
+    stopRingtone();
+    nativeCall('cancelCall'); // 关掉系统通知栏里的来电提醒
+  }
 }
 
 function attachRemoteAudio() {
@@ -2431,6 +2474,8 @@ function onCallInvite(msg) {
   const sub = $('#incomingSub');
   if (sub) sub.textContent = `邀请你${wantVideo ? '视频' : '语音'}通话`;
   showCallBanner(true);
+  // 页面在后台（熄屏 / 切走了）：发一条系统来电通知，锁屏也能亮屏
+  if (document.hidden) nativeCall('notifyCall', S.peerName || '对方', wantVideo);
   applyDuckForCall();
   updateCallUI();
   toast(`对方邀请你${wantVideo ? '视频' : '语音'}通话`, 4000);
@@ -2965,6 +3010,11 @@ function bindUI() {
   $('#btnClearLib').addEventListener('click', clearLibrary);
   $('#btnDedup').addEventListener('click', cleanupDuplicates);
   $('#btnFillCovers').addEventListener('click', backfillCovers);
+  // 安卓原生功能（网页里没有，点了也没关系）
+  if ($('#btnNativeNotif')) $('#btnNativeNotif').addEventListener('click', () => nativeCall('requestNotifications'));
+  if ($('#btnNativeBattery')) $('#btnNativeBattery').addEventListener('click', () => nativeCall('openAppSettings'));
+  if ($('#btnNativeFullscreen'))
+    $('#btnNativeFullscreen').addEventListener('click', () => nativeCall('openFullScreenSettings'));
   $('#optDuck').addEventListener('change', (e) => {
     S.duckEnabled = !!e.target.checked;
     try {
@@ -3082,7 +3132,8 @@ function bindUI() {
   });
   // 发起方切到别的 App / 锁屏时，主动发一个暂停，别让对方一个人往下播
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden && S.isHost && !S.audio.paused) {
+    // 安卓前台服务在跑（nativeKeepAlive）时，熄屏/切后台也能继续播放，不要暂停
+    if (document.hidden && S.isHost && !S.audio.paused && !nativeKeepAlive()) {
       hostPause();
       toast('你切走了，已同步暂停', 3000);
     }
@@ -3091,10 +3142,14 @@ function bindUI() {
       S.batch.warned = true;
       toast('切到后台可能会中断传歌，建议留在当前页面', 5000);
     }
-    // 回到前台：重新申请常亮，继续传
-    if (!document.hidden && S.batch) {
-      acquireWakeLock();
-      if (!S.incoming && S.peer && S.peer.isOpen) resumeFetch();
+    // 回到前台：清掉系统通知（消息 / 来电），重新申请常亮，继续传
+    if (!document.hidden) {
+      nativeCall('clearMessages');
+      nativeCall('cancelCall');
+      if (S.batch) {
+        acquireWakeLock();
+        if (!S.incoming && S.peer && S.peer.isOpen) resumeFetch();
+      }
     }
   });
   // 记录“音频被系统打断”的次数：如果它一直涨，说明卡顿来自设备/解码，不是同步逻辑
@@ -3342,6 +3397,8 @@ function receiveChat(m) {
   beep();
   markUnread();
   toast(`${S.peerName || '对方'}：${m.text.slice(0, 40)}`, 3200);
+  // 页面在后台（熄屏 / 切走了）：走系统通知栏，别让消息悄悄漏掉
+  if (document.hidden) nativeCall('notifyMessage', S.peerName || '对方', String(m.text || '').slice(0, 120));
   try {
     navigator.vibrate && navigator.vibrate(60);
   } catch {}
