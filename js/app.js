@@ -1,11 +1,11 @@
-import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js?v=v0.9.1';
-import { Peer } from './peer.js?v=v0.9.1';
-import { MqttLink } from './signaling.js?v=v0.9.1';
-import * as store from './store.js?v=v0.9.1';
-import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js?v=v0.9.1';
-import { sendFile, parseFrame } from './transfer.js?v=v0.9.1';
-import { readZipDirectory, readZipEntry, commonRoot, folderOf } from './zip.js?v=v0.9.1';
-import { extractCoverBlob } from './cover.js?v=v0.9.1';
+import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js?v=v0.9.4';
+import { Peer } from './peer.js?v=v0.9.4';
+import { MqttLink } from './signaling.js?v=v0.9.4';
+import * as store from './store.js?v=v0.9.4';
+import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js?v=v0.9.4';
+import { sendFile, parseFrame } from './transfer.js?v=v0.9.4';
+import { readZipDirectory, readZipEntry, commonRoot, folderOf } from './zip.js?v=v0.9.4';
+import { extractCoverBlob } from './cover.js?v=v0.9.4';
 
 /* ------------------------------------------------------------------ 状态 */
 const S = {
@@ -83,7 +83,7 @@ const S = {
 };
 
 /* ------------------------------------------------------------------ 启动 */
-const VERSION = 'v0.9.1';
+const VERSION = 'v0.9.4';
 boot();
 
 /** 申请「持久化存储」：否则系统在空间紧张时可能把整个曲库清掉 */
@@ -665,10 +665,7 @@ function onControl(msg) {
       if (S.isHost) removeFromQueue(msg.hash);
       break;
     case 'q-mode':
-      if (S.isHost) {
-        S.queueMode = msg.mode;
-        broadcastQueue();
-      }
+      if (S.isHost) applyMode(msg.mode);
       break;
     case 'next':
       if (S.isHost) nextTrack(false);
@@ -2038,14 +2035,40 @@ function removeFromQueue(hash) {  if (!S.isHost && S.peer && S.peer.isOpen) {
   broadcastQueue();
 }
 
+/** 把"还没播的部分"洗一次牌：已经播过的不动，当前这首也不动 */
+function shuffleUpcoming() {
+  if (S.queue.length < 2) return;
+  const start = Math.max(0, S.queueIndex + 1);
+  for (let i = S.queue.length - 1; i > start; i--) {
+    const j = start + Math.floor(Math.random() * (i - start + 1));
+    const tmp = S.queue[i];
+    S.queue[i] = S.queue[j];
+    S.queue[j] = tmp;
+  }
+}
+
+/** 切模式。随机 = 把列表真正打乱一次，之后按列表顺序播（顺序看得见，也能拖动调整） */
+function applyMode(mode) {
+  if (mode === 'shuffle') {
+    shuffleUpcoming();
+    S.queueMode = 'shuffle';
+  } else if (MODE_LABEL[mode]) {
+    S.queueMode = mode;
+  }
+  broadcastQueue();
+}
+
 function cycleMode() {
+  const next = MODE_NEXT[S.queueMode] || 'order';
   if (!S.isHost && S.peer && S.peer.isOpen) {
-    S.peer.sendJson({ t: 'q-mode', mode: MODE_NEXT[S.queueMode] });
+    S.peer.sendJson({ t: 'q-mode', mode: next });
     return;
   }
-  S.queueMode = MODE_NEXT[S.queueMode] || 'order';
-  broadcastQueue();
-  toast('播放模式：' + MODE_LABEL[S.queueMode]);
+  applyMode(next);
+  toast(
+    next === 'shuffle' ? '已打乱顺序，列表里就是新的播放顺序' : '播放模式：' + MODE_LABEL[S.queueMode],
+    next === 'shuffle' ? 3500 : 2000
+  );
 }
 
 function nextTrack(auto = false) {
@@ -2056,12 +2079,8 @@ function nextTrack(auto = false) {
   let idx = S.queueIndex;
   if (S.queueMode === 'one' && auto) {
     idx = S.queueIndex < 0 ? 0 : S.queueIndex;
-  } else if (S.queueMode === 'shuffle' && S.queue.length > 1) {
-    let guard = 0;
-    do {
-      idx = Math.floor(Math.random() * S.queue.length);
-    } while (idx === S.queueIndex && guard++ < 20);
   } else {
+    // 随机模式也是按列表顺序走——列表已经被洗过了，这样顺序才是可见、可调整的
     idx = (S.queueIndex + 1) % S.queue.length;
   }
   S.queueIndex = idx;
@@ -2885,6 +2904,7 @@ function bindUI() {
   $('#btnExportChat').addEventListener('click', exportChat);
   $('#btnClearLib').addEventListener('click', clearLibrary);
   $('#btnDedup').addEventListener('click', cleanupDuplicates);
+  $('#btnFillCovers').addEventListener('click', backfillCovers);
   $('#optDuck').addEventListener('change', (e) => {
     S.duckEnabled = !!e.target.checked;
     try {
@@ -3322,6 +3342,29 @@ function findDuplicates() {
     map.get(key).push(t);
   }
   return [...map.values()].filter((g) => g.length > 1);
+}
+
+/** 给已经导入的老歌补封面（封面功能是后加的，之前的歌没存过图） */
+async function backfillCovers() {
+  const list = [...S.tracks.values()].filter((t) => !t.cover && t.blob);
+  if (!list.length) return toast('所有歌都已有封面了');
+  let done = 0;
+  let found = 0;
+  for (const t of list) {
+    done += 1;
+    showTransfer(`读取封面 ${done}/${list.length} · ${t.name}`, done / list.length);
+    const cover = await readCover(t.blob);
+    if (!cover) continue;
+    t.cover = cover;
+    try {
+      await store.putTrack(t);
+      found += 1;
+    } catch {}
+  }
+  hideTransfer();
+  renderTracks();
+  applyCover(S.tracks.get(S.currentHash));
+  toast(`补全完成：${found}/${list.length} 首找到了封面`, 5000);
 }
 
 async function cleanupDuplicates() {
