@@ -1,6 +1,6 @@
 {
     "apk":  "./download/listen-together.apk",
-    "version":  "v0.9.1",
+    "version":  "v0.9.4",
     "size":  210996,
-    "note":  "修好曲库列表里歌名被挤成竖排的问题：按钮会自动换行"
+    "note":  "设置里新增「补全歌曲封面」：给之前导入的老歌补上专辑图"
 }
