@@ -297,6 +297,9 @@ dialog.sheet::backdrop { background: #0008; backdrop-filter: blur(3px); }
 .sheet-row .field { flex: 1; min-width: 0; }
 .sheet-row span:last-child { color: var(--text); }
 .sheet-row input[type="checkbox"] { width: 18px; height: 18px; accent-color: #4f8cff; }
+.native-box { margin-top: 16px; padding-top: 14px; border-top: 1px dashed var(--line); }
+.native-title { font-size: 13.5px; font-weight: 600; margin-bottom: 6px; }
+.native-help { margin: 0 0 10px; font-size: 12px; line-height: 1.6; color: var(--muted); }
 .sheet-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
 
 /* ---------- 来电提醒 ---------- */
