@@ -130,6 +130,8 @@ html, body {
   height: calc(100vh - 57px);
 }
 .panel.lib { grid-area: lib; }
+/* 左栏里「我的曲库」和「对方的歌」各占一半，别让一边把另一边挤没 */
+.panel.lib > .list { flex: 1 1 0; min-height: 90px; }
 .panel.player { grid-area: player; }
 .panel.queue-panel { grid-area: queue; }
 .panel.side { grid-area: side; }
@@ -590,6 +592,8 @@ dialog.sheet::backdrop { background: #0008; backdrop-filter: blur(3px); }
   .panel.player { min-height: 300px; }
   .panel.side { min-height: 400px; }
   .list { max-height: 38vh; flex: none; }
+  /* 手机上不用平分：各自按内容高度，靠 max-height 收敛 */
+  .panel.lib > .list { flex: none; min-height: 60px; }
   .list.queue { max-height: 26vh; }
   .chat { max-height: 46vh; }
   .topbar { flex-wrap: wrap; }
