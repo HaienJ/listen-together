@@ -300,19 +300,48 @@ dialog.sheet::backdrop { background: #0008; backdrop-filter: blur(3px); }
 .sheet-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
 
 /* ---------- 来电提醒 ---------- */
-.call-banner {
-  position: fixed; top: 10px; left: 50%; transform: translateX(-50%);
-  z-index: 60; display: flex; align-items: center; gap: 14px;
-  padding: 10px 14px 10px 18px;
-  border-radius: 999px;
-  border: 1px solid #4f8cff66;
-  background: linear-gradient(135deg, #1b2b4a, #2a1f4d);
-  box-shadow: 0 14px 40px #0009;
-  font-size: 13.5px; white-space: nowrap;
-  animation: ring 1.4s ease-in-out infinite;
+/* ---------- 来电全屏提醒 ---------- */
+.incoming-call {
+  position: fixed; inset: 0; z-index: 300;
+  display: flex; flex-direction: column; justify-content: space-between;
+  padding: max(24px, env(safe-area-inset-top)) 24px max(28px, env(safe-area-inset-bottom));
+  background: radial-gradient(120% 80% at 50% 0%, #1b2b4a 0%, #0b1220 60%, #070b13 100%);
+  color: #eaf1ff; text-align: center;
+  animation: incomingFade 0.25s ease-out;
 }
-@keyframes ring { 50% { box-shadow: 0 14px 40px #4f8cff55, 0 0 0 6px #4f8cff22; } }
-.call-banner-actions { display: flex; gap: 8px; }
+@keyframes incomingFade { from { opacity: 0; } to { opacity: 1; } }
+.incoming-top { display: flex; flex-direction: column; align-items: center; gap: 14px; padding-top: 9vh; }
+.incoming-kind { font-size: 13px; letter-spacing: 0.2em; color: var(--muted); }
+.incoming-avatar {
+  width: clamp(96px, 26vmin, 168px); aspect-ratio: 1;
+  border-radius: 50%; display: grid; place-items: center;
+  font-size: clamp(40px, 10vmin, 64px);
+  background: linear-gradient(135deg, #2a3f6b, #3b2a6b);
+  box-shadow: 0 0 0 0 #4f8cff66;
+  animation: incomingPulse 1.6s ease-out infinite;
+}
+@keyframes incomingPulse {
+  0% { box-shadow: 0 0 0 0 #4f8cff55; }
+  100% { box-shadow: 0 0 0 28px #4f8cff00; }
+}
+.incoming-name { font-size: clamp(22px, 5.5vmin, 32px); font-weight: 600; }
+.incoming-sub { color: var(--muted); font-size: 14px; }
+.incoming-actions { display: flex; justify-content: center; gap: clamp(48px, 18vw, 120px); padding-bottom: 4vh; }
+.incoming-btn {
+  display: flex; flex-direction: column; align-items: center; gap: 8px;
+  background: none; border: 0; color: #eaf1ff; cursor: pointer; font: inherit;
+  -webkit-tap-highlight-color: transparent;
+}
+.incoming-ico {
+  width: clamp(64px, 16vmin, 84px); height: clamp(64px, 16vmin, 84px);
+  border-radius: 50%; display: grid; place-items: center;
+  font-size: clamp(26px, 7vmin, 34px);
+  box-shadow: 0 10px 30px #0008;
+}
+.incoming-accept .incoming-ico { background: #1f9d55; }
+.incoming-reject .incoming-ico { background: #c8323c; }
+.incoming-btn:active .incoming-ico { transform: scale(0.94); }
+.incoming-lb { font-size: 14px; color: #cfe0ff; }
 
 /* ---------- 播放列表 ---------- */
 .list.queue { max-height: 30vh; }
