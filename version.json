@@ -1,6 +1,6 @@
 {
     "apk":  "./download/listen-together.apk",
-    "version":  "v0.9.5",
+    "version":  "v0.9.6",
     "size":  210996,
-    "note":  "修好单机/断开连接后：下一首和播完自动下一首都不动的问题"
+    "note":  "来电全屏提醒：底部「挂断 / 接起」大按钮，轻柔铃声每 3 秒重复"
 }

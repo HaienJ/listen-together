@@ -5,12 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>一起听</title>
 <meta name="theme-color" content="#0b1220" />
-<meta name="app-version" content="v0.9.5" />
+<meta name="app-version" content="v0.9.6" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <meta name="apple-mobile-web-app-title" content="一起听" />
 <link rel="manifest" href="./manifest.webmanifest" />
-<link rel="stylesheet" href="./css/style.css?v=v0.9.5" />
+<link rel="stylesheet" href="./css/style.css?v=v0.9.6" />
 </head>
 <body>
 
@@ -138,12 +138,23 @@
   </div>
 </dialog>
 
-<div id="callBanner" class="call-banner" hidden>
-  <span id="callBannerText">对方邀请你语音通话</span>
-  <span class="call-banner-actions">
-    <button id="btnCallAccept" class="btn primary small">接听</button>
-    <button id="btnCallReject" class="btn ghost small">拒绝</button>
-  </span>
+<div id="incomingCall" class="incoming-call" hidden role="dialog" aria-modal="true" aria-labelledby="incomingName">
+  <div class="incoming-top">
+    <div class="incoming-kind" id="incomingKind">语音来电</div>
+    <div class="incoming-avatar" id="incomingAvatar">♪</div>
+    <div class="incoming-name" id="incomingName">对方</div>
+    <div class="incoming-sub" id="incomingSub">正在呼叫你…</div>
+  </div>
+  <div class="incoming-actions">
+    <button id="btnCallReject" class="incoming-btn incoming-reject" aria-label="挂断">
+      <span class="incoming-ico">✕</span>
+      <span class="incoming-lb">挂断</span>
+    </button>
+    <button id="btnCallAccept" class="incoming-btn incoming-accept" aria-label="接起">
+      <span class="incoming-ico">📞</span>
+      <span class="incoming-lb">接起</span>
+    </button>
+  </div>
 </div>
 
 <aside id="diag" class="diag" hidden>
