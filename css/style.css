@@ -300,6 +300,9 @@ dialog.sheet::backdrop { background: #0008; backdrop-filter: blur(3px); }
 .native-box { margin-top: 16px; padding-top: 14px; border-top: 1px dashed var(--line); }
 .native-title { font-size: 13.5px; font-weight: 600; margin-bottom: 6px; }
 .native-help { margin: 0 0 10px; font-size: 12px; line-height: 1.6; color: var(--muted); }
+.device-box { margin-top: 16px; padding-top: 14px; border-top: 1px dashed var(--line); }
+.device-title { font-size: 13.5px; font-weight: 600; margin-bottom: 6px; }
+.device-box select.field { max-width: 62%; min-width: 0; }
 .sheet-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
 
 /* ---------- 来电提醒 ---------- */
