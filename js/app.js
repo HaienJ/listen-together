@@ -1,11 +1,11 @@
-import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js?v=v1.3.0';
-import { Peer } from './peer.js?v=v1.3.0';
-import { MqttLink } from './signaling.js?v=v1.3.0';
-import * as store from './store.js?v=v1.3.0';
-import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js?v=v1.3.0';
-import { sendFile, parseFrame } from './transfer.js?v=v1.3.0';
-import { readZipDirectory, readZipEntry, commonRoot, folderOf } from './zip.js?v=v1.3.0';
-import { extractCoverBlob } from './cover.js?v=v1.3.0';
+import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js?v=v1.3.1';
+import { Peer } from './peer.js?v=v1.3.1';
+import { MqttLink } from './signaling.js?v=v1.3.1';
+import * as store from './store.js?v=v1.3.1';
+import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js?v=v1.3.1';
+import { sendFile, parseFrame } from './transfer.js?v=v1.3.1';
+import { readZipDirectory, readZipEntry, commonRoot, folderOf } from './zip.js?v=v1.3.1';
+import { extractCoverBlob } from './cover.js?v=v1.3.1';
 
 /* ------------------------------------------------------------------ 状态 */
 const S = {
@@ -86,7 +86,7 @@ const S = {
 };
 
 /* ------------------------------------------------------------------ 启动 */
-const VERSION = 'v1.3.0';
+const VERSION = 'v1.3.1';
 boot();
 
 /** 申请「持久化存储」：否则系统在空间紧张时可能把整个曲库清掉 */
@@ -296,10 +296,17 @@ async function checkUpdate() {
 /* ------------------------------------------------------------------ 工具 */
 function toast(text, ms = 2600) {
   const el = $('#toast');
+  // 设置窗口是模态 <dialog>（在 top layer），普通层级的 toast 会被它盖住 → 把 toast 挪进 dialog 里
+  const dlg = document.querySelector('dialog[open]');
+  const host = dlg || document.body;
+  if (el.parentElement !== host) host.appendChild(el);
   el.textContent = text;
   el.hidden = false;
   clearTimeout(toast._t);
-  toast._t = setTimeout(() => (el.hidden = true), ms);
+  toast._t = setTimeout(() => {
+    el.hidden = true;
+    if (el.parentElement !== document.body) document.body.appendChild(el);
+  }, ms);
 }
 
 function setStatus(kind, text) {
@@ -2544,13 +2551,19 @@ async function getMedia(withVideo) {
   if (S.micDeviceId) audio.deviceId = { ideal: S.micDeviceId }; // 设置里选过麦克风
   if (!withVideo) return navigator.mediaDevices.getUserMedia({ audio, video: false });
 
-  // 设置里选过摄像头就优先用它；没选就按「前置」要
-  const camBase = S.camDeviceId ? { deviceId: { ideal: S.camDeviceId } } : { facingMode: 'user' };
-  const tries = [
-    { ...camBase, width: { ideal: 1280 }, height: { ideal: 720 } },
-    { ...camBase },
-    true,
-  ];
+  // 设置里选过摄像头就优先用它（先用 exact 确保真的是它，失败再放宽）；没选就按「前置」要
+  const tries = [];
+  if (S.camDeviceId) {
+    tries.push(
+      { deviceId: { exact: S.camDeviceId }, width: { ideal: 1280 }, height: { ideal: 720 } },
+      { deviceId: { exact: S.camDeviceId } },
+      { deviceId: { ideal: S.camDeviceId }, width: { ideal: 1280 }, height: { ideal: 720 } },
+      { deviceId: { ideal: S.camDeviceId } }
+    );
+  } else {
+    tries.push({ facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } }, { facingMode: 'user' });
+  }
+  tries.push(true);
   let lastErr = null;
   for (let i = 0; i < tries.length; i++) {
     try {
@@ -2866,27 +2879,27 @@ async function refreshVideoTrack() {
   if (!S.callStream || S.flipping) return;
   const cur = S.callStream.getVideoTracks()[0];
   if (cur && cur.readyState === 'live') return;
-  try {
-    const fresh = await navigator.mediaDevices.getUserMedia({
-      video: S.camDeviceId
-        ? { deviceId: { ideal: S.camDeviceId } }
-        : { facingMode: { ideal: S.facing || 'user' } },
-      audio: false,
-    });
-    const track = fresh.getVideoTracks()[0];
-    if (!track) return;
-    if (cur) {
-      try {
-        S.callStream.removeTrack(cur);
-      } catch {}
-    }
-    S.callStream.addTrack(track);
-    track.enabled = S.camOn;
-    if (S.videoSender) await S.videoSender.replaceTrack(track);
-    watchVideoTrack(track);
-    showLocalPreview();
-  } catch {
-    // 打不开就算了，等下次回到前台再试
+  // 依次尝试：选中的设备 → 朝向 → 不带约束（某个失败不会停住）
+  const tries = [];
+  if (S.camDeviceId) tries.push({ deviceId: { ideal: S.camDeviceId } });
+  tries.push({ facingMode: { ideal: S.facing || 'user' } }, true);
+  for (const v of tries) {
+    try {
+      const fresh = await navigator.mediaDevices.getUserMedia({ video: v, audio: false });
+      const track = fresh.getVideoTracks()[0];
+      if (!track) continue;
+      if (cur) {
+        try {
+          S.callStream.removeTrack(cur);
+        } catch {}
+      }
+      S.callStream.addTrack(track);
+      track.enabled = S.camOn;
+      if (S.videoSender) await S.videoSender.replaceTrack(track);
+      watchVideoTrack(track);
+      showLocalPreview();
+      return;
+    } catch {}
   }
 }
 
@@ -2901,7 +2914,18 @@ function showLocalPreview() {
 function showVideoOverlay(on) {
   const el = $('#videoOverlay');
   if (!el) return;
+  const wasHidden = el.hidden;
   el.hidden = !on;
+  // iOS Safari：视频元素还在 display:none 时 assign srcObject / play 可能不出画面（黑屏）。
+  // 等它真正显示出来之后，把本机预览（和对方画面）再播一次。
+  if (on && wasHidden) {
+    setTimeout(() => {
+      if (el.hidden) return;
+      showLocalPreview();
+      const rv = $('#remoteVideo');
+      if (rv && rv.srcObject) rv.play().catch(() => {});
+    }, 80);
+  }
 }
 
 function hideVideoOverlay() {
@@ -2945,8 +2969,8 @@ function attachRemoteMedia() {
   if (hasVideo && videoEl) {
     if (audioEl) audioEl.srcObject = null; // 避免同一个声音播两遍
     videoEl.srcObject = stream;
-    videoEl.play().catch(() => {});
     showVideoOverlay(true);
+    videoEl.play().catch(() => {});
   } else if (audioEl) {
     if (videoEl) videoEl.srcObject = null;
     audioEl.srcObject = stream;
@@ -2979,9 +3003,10 @@ async function flipCamera() {
     let fresh = null;
 
     // 电脑上可能有多个摄像头（含外接）：按设备列表一个个轮换
+    // （手机还是走下面的前后置老办法，避免 iOS 的怪毛病）
     try {
       const devs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
-      if (devs.length > 1 && oldId) {
+      if (!S.mobile && devs.length > 1 && oldId) {
         const idx = devs.findIndex((d) => d.deviceId === oldId);
         if (idx >= 0) {
           const next = devs[(idx + 1) % devs.length];
@@ -3041,6 +3066,66 @@ async function flipCamera() {
   } catch (err) {
     toast('切换摄像头失败：' + (err && err.name ? err.name : err), 3000);
     await refreshVideoTrack(); // 旧轨已停，尽量把原摄像头接回去
+  } finally {
+    S.flipping = false;
+  }
+}
+
+/** 通话中直接把摄像头换成指定的设备（设置里改下拉框时立刻生效） */
+async function switchCameraToDevice(deviceId) {
+  if (!S.callStream) return;
+  const old = S.callStream.getVideoTracks()[0];
+  if (!old || !S.camOn) return; // 摄像头现在没开着：等下次开摄像头/通话时按新设置取
+  if (S.flipping) return;
+  // “系统默认”（空值）→ 用设备列表里第一个
+  if (!deviceId) {
+    try {
+      const devs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
+      deviceId = devs.length ? devs[0].deviceId : '';
+    } catch {}
+  }
+  const oldId = ((old.getSettings && old.getSettings()) || {}).deviceId || '';
+  if (oldId && deviceId === oldId) {
+    toast('已经在用这个摄像头了', 1800);
+    return;
+  }
+  S.flipping = true;
+  try {
+    try {
+      old.stop();
+    } catch {}
+    let fresh = null;
+    try {
+      fresh = await navigator.mediaDevices.getUserMedia({
+        video: { deviceId: { exact: deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false,
+      });
+    } catch {
+      try {
+        fresh = await navigator.mediaDevices.getUserMedia({
+          video: { deviceId: { ideal: deviceId } },
+          audio: false,
+        });
+      } catch {}
+    }
+    const t = fresh && fresh.getVideoTracks()[0];
+    if (!t) {
+      toast('切不过去，先用原来的摄像头', 2500);
+      await refreshVideoTrack();
+      return;
+    }
+    if (S.videoSender) await S.videoSender.replaceTrack(t);
+    t.enabled = S.camOn;
+    try {
+      S.callStream.removeTrack(old);
+    } catch {}
+    S.callStream.addTrack(t);
+    watchVideoTrack(t);
+    showLocalPreview();
+    toast('已切换摄像头：' + (t.label || '新摄像头'), 2000);
+  } catch (err) {
+    toast('切换摄像头失败：' + (err && err.name ? err.name : err), 3000);
+    await refreshVideoTrack();
   } finally {
     S.flipping = false;
   }
@@ -3400,12 +3485,17 @@ function bindUI() {
     } catch {}
     toast(S.autoConnect ? '下次打开会自动连回上次的房间' : '已关闭自动连接');
   });
-  $('#camDevice').addEventListener('change', (e) => {
+  $('#camDevice').addEventListener('change', async (e) => {
     S.camDeviceId = e.target.value || '';
     try {
       localStorage.setItem('lt-cam-dev', S.camDeviceId);
     } catch {}
-    toast(S.camDeviceId ? '摄像头选好了（下次通话生效）' : '摄像头改回系统默认');
+    if (S.callStream && S.camOn) {
+      // 正在视频通话 → 立刻换过去
+      await switchCameraToDevice(S.camDeviceId);
+    } else {
+      toast(S.camDeviceId ? '摄像头选好了（下次通话生效）' : '摄像头改回系统默认');
+    }
   });
   $('#micDevice').addEventListener('change', (e) => {
     S.micDeviceId = e.target.value || '';
@@ -3415,6 +3505,17 @@ function bindUI() {
     toast(S.micDeviceId ? '麦克风选好了（下次通话生效）' : '麦克风改回系统默认');
   });
   $('#btnRefreshDevices').addEventListener('click', () => refreshDeviceList());
+  $('#btnGrantDevices').addEventListener('click', async () => {
+    try {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return toast('这台设备不支持');
+      const s = await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
+      s.getTracks().forEach((t) => t.stop());
+      toast('授权完成');
+    } catch (err) {
+      toast('授权失败：' + (err && err.name ? err.name : err), 3500);
+    }
+    await refreshDeviceList();
+  });
   $('#btnCloseSettings').addEventListener('click', () => {
     const dlg = $('#dlgSettings');
     if (dlg && dlg.close) {
@@ -3423,6 +3524,17 @@ function bindUI() {
       } catch {}
     } else if (dlg) dlg.removeAttribute('open');
   });
+  // 对话框关掉（按钮或 Esc）→ 把 toast 放回 body，免得它留在已关闭的 dialog 里
+  const dlgSettingsEl = $('#dlgSettings');
+  if (dlgSettingsEl) {
+    dlgSettingsEl.addEventListener('close', () => {
+      const t = $('#toast');
+      if (t && t.parentElement !== document.body) {
+        document.body.appendChild(t);
+        t.hidden = true;
+      }
+    });
+  }
   $('#queueList').addEventListener('click', (e) => {
     const row = e.target.closest('.row');
     if (!row) return;
@@ -3550,6 +3662,15 @@ function bindUI() {
       if (S.callMode === 'active' && S.camOn) {
         const vt = S.callStream && S.callStream.getVideoTracks()[0];
         if (!vt || vt.readyState !== 'live') refreshVideoTrack();
+      }
+      // 回到前台：视频可能被系统停住了，把画面重新播起来（iOS 黑屏常见）
+      if (S.callMode === 'active') {
+        const vo = $('#videoOverlay');
+        if (vo && !vo.hidden) {
+          showLocalPreview();
+          const rv = $('#remoteVideo');
+          if (rv && rv.srcObject) rv.play().catch(() => {});
+        }
       }
     }
   });

@@ -5,12 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
 <title>一起听</title>
 <meta name="theme-color" content="#0b1220" />
-<meta name="app-version" content="v1.3.0" />
+<meta name="app-version" content="v1.3.1" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <meta name="apple-mobile-web-app-title" content="一起听" />
 <link rel="manifest" href="./manifest.webmanifest" />
-<link rel="stylesheet" href="./css/style.css?v=v1.3.0" />
+<link rel="stylesheet" href="./css/style.css?v=v1.3.1" />
 </head>
 <body>
 
@@ -137,7 +137,7 @@
   </label>
 
   <div class="device-box">
-    <div class="device-title">通话设备（下次接通话生效）</div>
+    <div class="device-title">通话设备</div>
     <label class="sheet-row">摄像头
       <select id="camDevice" class="field"></select>
     </label>
@@ -146,6 +146,7 @@
     </label>
     <div class="sheet-actions">
       <button id="btnRefreshDevices" class="btn small ghost">刷新设备列表</button>
+      <button id="btnGrantDevices" class="btn small ghost">授权并读取设备</button>
     </div>
     <p id="deviceHint" class="native-help"></p>
   </div>
