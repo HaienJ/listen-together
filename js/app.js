@@ -1,11 +1,11 @@
-import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js?v=v1.1.0';
-import { Peer } from './peer.js?v=v1.1.0';
-import { MqttLink } from './signaling.js?v=v1.1.0';
-import * as store from './store.js?v=v1.1.0';
-import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js?v=v1.1.0';
-import { sendFile, parseFrame } from './transfer.js?v=v1.1.0';
-import { readZipDirectory, readZipEntry, commonRoot, folderOf } from './zip.js?v=v1.1.0';
-import { extractCoverBlob } from './cover.js?v=v1.1.0';
+import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js?v=v1.2.0';
+import { Peer } from './peer.js?v=v1.2.0';
+import { MqttLink } from './signaling.js?v=v1.2.0';
+import * as store from './store.js?v=v1.2.0';
+import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js?v=v1.2.0';
+import { sendFile, parseFrame } from './transfer.js?v=v1.2.0';
+import { readZipDirectory, readZipEntry, commonRoot, folderOf } from './zip.js?v=v1.2.0';
+import { extractCoverBlob } from './cover.js?v=v1.2.0';
 
 /* ------------------------------------------------------------------ 状态 */
 const S = {
@@ -38,6 +38,7 @@ const S = {
   chat: [],
   chatIds: new Set(),
   reconnect: 0,
+  hadPeer: false,
   lastHelloAt: 0,
   lastRecvAt: 0,
   pingTimer: null,
@@ -85,7 +86,7 @@ const S = {
 };
 
 /* ------------------------------------------------------------------ 启动 */
-const VERSION = 'v1.1.0';
+const VERSION = 'v1.2.0';
 boot();
 
 /** 申请「持久化存储」：否则系统在空间紧张时可能把整个曲库清掉 */
@@ -125,6 +126,7 @@ async function boot() {
     S.duckEnabled = localStorage.getItem('lt-duck') !== '0';
     S.soundOn = localStorage.getItem('lt-sound') !== '0';
     S.autoPrefetch = localStorage.getItem('lt-autoprefetch') !== '0';
+    S.autoConnect = localStorage.getItem('lt-autoconnect') !== '0';
   } catch {}
   loadStats();
   bindUI();
@@ -156,6 +158,18 @@ async function boot() {
   setInterval(tick, 1000);
   setTimeout(checkUpdate, 3000);
 
+  // 上次是连着离开的 → 打开就自动连回上次的房间
+  try {
+    const was = localStorage.getItem('lt-was-connected') === '1';
+    const room = ($('#roomCode').value || '').trim();
+    if (S.autoConnect && was && room && room.length >= 4) {
+      setTimeout(() => {
+        if (!S.stopped) return; // 用户已经自己点了连接
+        console.log('自动连接上次的房间：' + room);
+        connect();
+      }, 900);
+    }
+  } catch {}
 }
 
 /** 是不是跑在 APK 壳里（壳会给 UA 加标记） */
@@ -338,6 +352,7 @@ async function connect() {
   S.pin = pin;
   S.stopped = false;
   S.reconnect = 0;
+  S.hadPeer = false;
   savePrefs();
 
   teardownPeer();
@@ -365,10 +380,14 @@ async function connect() {
     });
     await link.connect();
     S.mqtt = link;
+    try {
+      localStorage.setItem('lt-was-connected', '1'); // 下次打开自动连回这个房间
+    } catch {}
     nativeCall('setKeepAlive', true); // 安卓：开前台服务，熄屏/切后台连接不断
-    setStatus('waiting', '把房间码和口令发给对方，等他进来');
+    setStatus('waiting', `把房间码和口令发给对方，等他进来 · 信令 ${link.brokerIndex + 1}/${link.brokers.length}`);
     await sayHello();
     startRetryLoop(); // 不在连接状态时，每隔几秒继续喊 hello
+    startBrokerRotation(); // 一直等不到对方 → 每隔一会儿换一台信令服务器试试
     updateTopbar();
   } catch (err) {
     setStatus('error', '连接失败');
@@ -402,6 +421,9 @@ async function sayHello() {
 function disconnect() {
   S.stopped = true;
   try {
+    localStorage.setItem('lt-was-connected', '0'); // 用户主动断开 → 下次打开不自动连
+  } catch {}
+  try {
     S.mqtt && S.mqtt.publish({ t: 'bye' }).catch(() => {});
   } catch {}
   const mqtt = S.mqtt;
@@ -411,6 +433,7 @@ function disconnect() {
   nativeCall('cancelCall');
   nativeCall('clearMessages');
   stopRetryLoop();
+  stopBrokerRotation();
   clearTimeout(armConnectWatchdog._t);
 
   teardownPeer();
@@ -509,6 +532,7 @@ function bindPeer(peer) {
   peer.addEventListener('open', () => {
     if (peer !== S.peer) return;
     S.reconnect = 0;
+    S.hadPeer = true;
     S.lastRecvAt = performance.now();
     setStatus('connected', '已连接');
     sendLib();
@@ -581,6 +605,33 @@ function startRetryLoop() {
 function stopRetryLoop() {
   if (retryTimer) clearInterval(retryTimer);
   retryTimer = null;
+}
+
+/** 一直在等对方（从没连上过）→ 每隔 15 秒换下一台信令服务器试试 */
+let brokerTimer = null;
+function startBrokerRotation() {
+  stopBrokerRotation();
+  brokerTimer = setInterval(() => {
+    if (S.stopped || !S.mqtt) return;
+    if (S.peer || S.hadPeer) return; // 已经连上过对方，不换
+    if (!S.mqtt.ready) return; // 信令正断线重连中，先不动
+    if (S.mqtt._switching) return;
+    S.mqtt
+      .nextBroker()
+      .then((ok) => {
+        if (ok && !S.stopped && !S.peer && S.mqtt) {
+          setStatus(
+            'waiting',
+            `把房间码和口令发给对方，等他进来 · 信令 ${S.mqtt.brokerIndex + 1}/${S.mqtt.brokers.length}`
+          );
+        }
+      })
+      .catch(() => {});
+  }, 15000);
+}
+function stopBrokerRotation() {
+  if (brokerTimer) clearInterval(brokerTimer);
+  brokerTimer = null;
 }
 
 function startPing() {
@@ -1698,6 +1749,8 @@ function openSettings() {
   if (sound) sound.checked = !!S.soundOn;
   const pf = $('#optPrefetch');
   if (pf) pf.checked = !!S.autoPrefetch;
+  const ac = $('#optAutoConnect');
+  if (ac) ac.checked = !!S.autoConnect;
   updateSettingsView();
   updateNativeBox();
   const dlg = $('#dlgSettings');
@@ -3280,6 +3333,13 @@ function bindUI() {
     } catch {}
     toast(S.autoPrefetch ? '会自动提前下载接下来的 3 首' : '已关闭自动下载（点歌时才下）');
     if (S.autoPrefetch) schedulePrefetch(300);
+  });
+  $('#optAutoConnect').addEventListener('change', (e) => {
+    S.autoConnect = !!e.target.checked;
+    try {
+      localStorage.setItem('lt-autoconnect', S.autoConnect ? '1' : '0');
+    } catch {}
+    toast(S.autoConnect ? '下次打开会自动连回上次的房间' : '已关闭自动连接');
   });
   $('#btnCloseSettings').addEventListener('click', () => {
     const dlg = $('#dlgSettings');
