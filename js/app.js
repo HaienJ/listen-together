@@ -1,11 +1,11 @@
-import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js?v=v1.2.1';
-import { Peer } from './peer.js?v=v1.2.1';
-import { MqttLink } from './signaling.js?v=v1.2.1';
-import * as store from './store.js?v=v1.2.1';
-import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js?v=v1.2.1';
-import { sendFile, parseFrame } from './transfer.js?v=v1.2.1';
-import { readZipDirectory, readZipEntry, commonRoot, folderOf } from './zip.js?v=v1.2.1';
-import { extractCoverBlob } from './cover.js?v=v1.2.1';
+import { $, sleep, uid, fmtTime, humanSize, escapeHtml, fileId, probeDuration } from './util.js?v=v1.3.0';
+import { Peer } from './peer.js?v=v1.3.0';
+import { MqttLink } from './signaling.js?v=v1.3.0';
+import * as store from './store.js?v=v1.3.0';
+import { sampleOffset, pickOffset, targetPos, decideHost } from './sync-core.js?v=v1.3.0';
+import { sendFile, parseFrame } from './transfer.js?v=v1.3.0';
+import { readZipDirectory, readZipEntry, commonRoot, folderOf } from './zip.js?v=v1.3.0';
+import { extractCoverBlob } from './cover.js?v=v1.3.0';
 
 /* ------------------------------------------------------------------ 状态 */
 const S = {
@@ -86,7 +86,7 @@ const S = {
 };
 
 /* ------------------------------------------------------------------ 启动 */
-const VERSION = 'v1.2.1';
+const VERSION = 'v1.3.0';
 boot();
 
 /** 申请「持久化存储」：否则系统在空间紧张时可能把整个曲库清掉 */
@@ -127,6 +127,8 @@ async function boot() {
     S.soundOn = localStorage.getItem('lt-sound') !== '0';
     S.autoPrefetch = localStorage.getItem('lt-autoprefetch') !== '0';
     S.autoConnect = localStorage.getItem('lt-autoconnect') !== '0';
+    S.camDeviceId = localStorage.getItem('lt-cam-dev') || '';
+    S.micDeviceId = localStorage.getItem('lt-mic-dev') || '';
   } catch {}
   loadStats();
   bindUI();
@@ -1713,6 +1715,55 @@ function updateNativeBox() {
   }
 }
 
+/** 读当前可用的摄像头 / 麦克风列表，填进设置里的下拉框 */
+async function refreshDeviceList() {
+  const camSel = $('#camDevice');
+  const micSel = $('#micDevice');
+  if (!camSel || !micSel) return;
+  const hint = $('#deviceHint');
+  try {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) {
+      if (hint) hint.textContent = '这台设备的浏览器不支持选择设备';
+      return;
+    }
+    const devs = await navigator.mediaDevices.enumerateDevices();
+    const fill = (sel, kind, preferred, defLabel, prefix) => {
+      const list = devs.filter((d) => d.kind === kind);
+      sel.innerHTML = '';
+      const auto = document.createElement('option');
+      auto.value = '';
+      auto.textContent = defLabel;
+      sel.appendChild(auto);
+      const seen = new Set();
+      list.forEach((d, i) => {
+        if (!d.deviceId || seen.has(d.deviceId)) return;
+        seen.add(d.deviceId);
+        const o = document.createElement('option');
+        o.value = d.deviceId;
+        o.textContent = d.label || `${prefix} ${i + 1}`;
+        sel.appendChild(o);
+      });
+      if (preferred && !seen.has(preferred)) {
+        const o = document.createElement('option');
+        o.value = preferred;
+        o.textContent = `${prefix}（之前选的·现在找不到）`;
+        sel.appendChild(o);
+      }
+      sel.value = preferred || '';
+    };
+    fill(camSel, 'videoinput', S.camDeviceId || '', '系统默认', '摄像头');
+    fill(micSel, 'audioinput', S.micDeviceId || '', '系统默认', '麦克风');
+    if (hint) {
+      const labelled = devs.some((d) => d.kind === 'videoinput' && d.label);
+      hint.textContent = labelled
+        ? '选好之后，下次开始语音 / 视频通话时生效。'
+        : '看不到设备名字？先随便打一通视频 / 语音通话授权，回来再点「刷新设备列表」就能看到名字了。';
+    }
+  } catch (err) {
+    if (hint) hint.textContent = '读设备列表失败：' + (err && err.message ? err.message : err);
+  }
+}
+
 function openSettings() {
   const input = $('#nameInput');
   if (input) input.value = S.name || '';
@@ -1726,6 +1777,7 @@ function openSettings() {
   if (ac) ac.checked = !!S.autoConnect;
   updateSettingsView();
   updateNativeBox();
+  refreshDeviceList();
   const dlg = $('#dlgSettings');
   if (dlg && dlg.showModal) {
     try {
@@ -2489,11 +2541,14 @@ async function getMedia(withVideo) {
     throw new Error('这台设备不支持麦克风（需要 HTTPS）');
   }
   const audio = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+  if (S.micDeviceId) audio.deviceId = { ideal: S.micDeviceId }; // 设置里选过麦克风
   if (!withVideo) return navigator.mediaDevices.getUserMedia({ audio, video: false });
 
+  // 设置里选过摄像头就优先用它；没选就按「前置」要
+  const camBase = S.camDeviceId ? { deviceId: { ideal: S.camDeviceId } } : { facingMode: 'user' };
   const tries = [
-    { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
-    { facingMode: 'user' },
+    { ...camBase, width: { ideal: 1280 }, height: { ideal: 720 } },
+    { ...camBase },
     true,
   ];
   let lastErr = null;
@@ -2813,7 +2868,9 @@ async function refreshVideoTrack() {
   if (cur && cur.readyState === 'live') return;
   try {
     const fresh = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: S.facing || 'user' } },
+      video: S.camDeviceId
+        ? { deviceId: { ideal: S.camDeviceId } }
+        : { facingMode: { ideal: S.facing || 'user' } },
       audio: false,
     });
     const track = fresh.getVideoTracks()[0];
@@ -2906,40 +2963,69 @@ function hideVideoOverlayControls() {
   showVideoOff(false);
 }
 
-/** 前后置切换：先关旧的再开新的（iPhone 同时只能开一颗摄像头），失败就尽量把画面接回去 */
+/** 前后置 / 多摄像头切换：先关旧的再开新的；电脑上按设备列表轮换（含外接摄像头） */
 async function flipCamera() {
   const track = S.callStream && S.callStream.getVideoTracks()[0];
   if (!track) return toast('这次通话没有开摄像头');
   if (S.flipping) return;
   S.flipping = true;
-  const target = S.facing === 'user' ? 'environment' : 'user';
   const oldId = ((track.getSettings && track.getSettings()) || {}).deviceId || '';
   try {
     // iPhone 同一时间只能开一颗摄像头：先把旧的停掉，再去要新的
     try {
       track.stop();
     } catch {}
+
     let fresh = null;
+
+    // 电脑上可能有多个摄像头（含外接）：按设备列表一个个轮换
     try {
-      fresh = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: target }, width: { ideal: 1280 }, height: { ideal: 720 } },
-        audio: false,
-      });
+      const devs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
+      if (devs.length > 1 && oldId) {
+        const idx = devs.findIndex((d) => d.deviceId === oldId);
+        if (idx >= 0) {
+          const next = devs[(idx + 1) % devs.length];
+          fresh = await navigator.mediaDevices.getUserMedia({
+            video: { deviceId: { exact: next.deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } },
+            audio: false,
+          });
+          S.camDeviceId = next.deviceId;
+          try {
+            localStorage.setItem('lt-cam-dev', next.deviceId);
+          } catch {}
+        }
+      }
     } catch {
-      fresh = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: target } },
-        audio: false,
-      });
+      fresh = null;
     }
+
+    // 没有设备列表（手机 / 没授权）→ 按前后置的老办法
+    if (!fresh) {
+      const target = S.facing === 'user' ? 'environment' : 'user';
+      try {
+        fresh = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: target }, width: { ideal: 1280 }, height: { ideal: 720 } },
+          audio: false,
+        });
+      } catch {
+        fresh = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: target } },
+          audio: false,
+        });
+      }
+      const freshTrack0 = fresh && fresh.getVideoTracks()[0];
+      const newId0 = freshTrack0 ? (((freshTrack0.getSettings && freshTrack0.getSettings()) || {}).deviceId || '') : '';
+      // 取到的是同一颗摄像头，说明这台设备只有一颗
+      if (!freshTrack0 || (oldId && newId0 && oldId === newId0)) {
+        if (fresh) fresh.getTracks().forEach((t) => t.stop());
+        toast('这台设备只有一颗摄像头', 2500);
+        await refreshVideoTrack();
+        return;
+      }
+      S.facing = target;
+    }
+
     const freshTrack = fresh && fresh.getVideoTracks()[0];
-    const newId = freshTrack ? (((freshTrack.getSettings && freshTrack.getSettings()) || {}).deviceId || '') : '';
-    // 取到的是同一颗摄像头，说明这台设备没有另一颗
-    if (!freshTrack || (oldId && newId && oldId === newId)) {
-      if (fresh) fresh.getTracks().forEach((t) => t.stop());
-      toast('这台设备只有一颗摄像头', 2500);
-      await refreshVideoTrack(); // 旧轨已经停了，把画面接回去
-      return;
-    }
     if (S.videoSender) await S.videoSender.replaceTrack(freshTrack);
     freshTrack.enabled = S.camOn;
     if (S.callStream) {
@@ -2949,9 +3035,9 @@ async function flipCamera() {
       S.callStream.addTrack(freshTrack);
     }
     watchVideoTrack(freshTrack);
-    S.facing = target;
     showLocalPreview();
-    toast(target === 'user' ? '已切到前置摄像头' : '已切到后置摄像头', 1600);
+    const label = freshTrack.label || '';
+    toast(label ? '已切到：' + label : (S.facing === 'user' ? '已切到前置摄像头' : '已切到后置摄像头'), 1600);
   } catch (err) {
     toast('切换摄像头失败：' + (err && err.name ? err.name : err), 3000);
     await refreshVideoTrack(); // 旧轨已停，尽量把原摄像头接回去
@@ -3314,6 +3400,21 @@ function bindUI() {
     } catch {}
     toast(S.autoConnect ? '下次打开会自动连回上次的房间' : '已关闭自动连接');
   });
+  $('#camDevice').addEventListener('change', (e) => {
+    S.camDeviceId = e.target.value || '';
+    try {
+      localStorage.setItem('lt-cam-dev', S.camDeviceId);
+    } catch {}
+    toast(S.camDeviceId ? '摄像头选好了（下次通话生效）' : '摄像头改回系统默认');
+  });
+  $('#micDevice').addEventListener('change', (e) => {
+    S.micDeviceId = e.target.value || '';
+    try {
+      localStorage.setItem('lt-mic-dev', S.micDeviceId);
+    } catch {}
+    toast(S.micDeviceId ? '麦克风选好了（下次通话生效）' : '麦克风改回系统默认');
+  });
+  $('#btnRefreshDevices').addEventListener('click', () => refreshDeviceList());
   $('#btnCloseSettings').addEventListener('click', () => {
     const dlg = $('#dlgSettings');
     if (dlg && dlg.close) {
